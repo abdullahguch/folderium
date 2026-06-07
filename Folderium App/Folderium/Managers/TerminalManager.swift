@@ -8,7 +8,7 @@ class TerminalManager: ObservableObject {
         currentDirectory = directory
         
         guard let terminalURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else {
-            NSWorkspace.shared.open(directory)
+            print("Terminal.app is not available for directory \(directory.path)")
             return
         }
         
@@ -16,7 +16,6 @@ class TerminalManager: ObservableObject {
         NSWorkspace.shared.open([directory], withApplicationAt: terminalURL, configuration: configuration) { _, error in
             if let error {
                 print("Failed to open Terminal at \(directory.path): \(error.localizedDescription)")
-                NSWorkspace.shared.open(directory)
             }
         }
     }

@@ -785,7 +785,7 @@ struct DualPaneView: View {
     
     private func openInTerminal(_ directory: URL) {
         guard let terminalURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else {
-            NSWorkspace.shared.open(directory)
+            showTerminalUnavailableAlert(for: directory)
             return
         }
         
@@ -793,9 +793,20 @@ struct DualPaneView: View {
         NSWorkspace.shared.open([directory], withApplicationAt: terminalURL, configuration: configuration) { _, error in
             if let error {
                 print("Failed to open Terminal for directory \(directory.path): \(error.localizedDescription)")
-                NSWorkspace.shared.open(directory)
+                DispatchQueue.main.async {
+                    self.showTerminalUnavailableAlert(for: directory)
+                }
             }
         }
+    }
+    
+    private func showTerminalUnavailableAlert(for directory: URL) {
+        let alert = NSAlert()
+        alert.messageText = "Unable to Open Terminal"
+        alert.informativeText = "Folderium could not open Terminal for \"\(directory.lastPathComponent)\"."
+        alert.addButton(withTitle: "OK")
+        alert.alertStyle = .warning
+        alert.runModal()
     }
 
     private func selectFolder(for pane: ActivePane) {
@@ -807,11 +818,13 @@ struct DualPaneView: View {
         panel.message = "Choose a folder to grant Folderium access."
         
         if panel.runModal() == .OK, let selectedURL = panel.url {
+            SandboxAccessManager.endActiveAccess(for: paneBookmarkKey(for: pane))
             let didAccess = selectedURL.startAccessingSecurityScopedResource()
             guard didAccess else {
                 print("Failed to access security-scoped resource: \(selectedURL.path)")
                 return
             }
+            SandboxAccessManager.trackActiveAccess(to: selectedURL, for: paneBookmarkKey(for: pane))
             
             switch pane {
             case .left:
@@ -854,10 +867,14 @@ struct DualPaneView: View {
         panel.message = "Grant Folderium access to your Downloads folder."
 
         guard panel.runModal() == .OK, let selectedURL = panel.url else { return }
+        SandboxAccessManager.endActiveAccess(for: .left)
+        SandboxAccessManager.endActiveAccess(for: .right)
         guard selectedURL.startAccessingSecurityScopedResource() else {
             print("Failed to access initial startup folder: \(selectedURL.path)")
             return
         }
+        SandboxAccessManager.trackActiveAccess(to: selectedURL, for: .left)
+        SandboxAccessManager.trackActiveAccess(to: selectedURL, for: .right)
 
         leftPath = selectedURL
         rightPath = selectedURL
@@ -888,13 +905,25 @@ struct DualPaneView: View {
         }
     }
     
+    @MainActor
     private func navigateToLocation(_ url: URL, in pane: ActivePane) {
+        guard let accessibleURL = SandboxAccessManager.prepareNavigation(
+            to: url,
+            for: paneBookmarkKey(for: pane)
+        ) else {
+            return
+        }
+        
         switch pane {
         case .left:
-            leftPath = url
+            leftPath = accessibleURL
         case .right:
-            rightPath = url
+            rightPath = accessibleURL
         }
+    }
+    
+    private func paneBookmarkKey(for pane: ActivePane) -> PaneBookmarkKey {
+        pane == .left ? .left : .right
     }
     
     private func pinActiveFolder(in pane: ActivePane) {
@@ -2649,39 +2678,31 @@ struct FilePaneView: View {
         print("Double-clicked on: \(file.name), isDirectory: \(file.isDirectory), URL: \(file.url)")
         
         if file.isDirectory {
-            // Special handling for OneDrive and other cloud storage folders
-            if file.name.lowercased().contains("onedrive") || 
-               file.name.lowercased().contains("dropbox") || 
-               file.name.lowercased().contains("google drive") ||
-               file.name.lowercased().contains("icloud") {
-                
-                // Try to resolve symbolic links for cloud storage folders
-                let fileManager = FileManager.default
+            let fileManager = FileManager.default
+            var destinationURL = file.url
+            
+            if file.isSymbolicLink {
                 do {
-                    let resolvedURL = try fileManager.destinationOfSymbolicLink(atPath: file.url.path)
-                    let targetURL = URL(fileURLWithPath: resolvedURL)
-                    
-                    // Check if the resolved target is actually a directory
-                    var isDir: ObjCBool = false
-                    if fileManager.fileExists(atPath: targetURL.path, isDirectory: &isDir) && isDir.boolValue {
-                        print("Cloud storage folder resolved to: \(targetURL)")
-                        selection = []
-                        path = targetURL
-                    } else {
-                        print("Cloud storage folder resolved but target is not a directory, opening in Finder")
-                        NSWorkspace.shared.activateFileViewerSelecting([file.url])
-                    }
+                    let resolvedPath = try fileManager.destinationOfSymbolicLink(atPath: file.url.path)
+                    destinationURL = URL(fileURLWithPath: resolvedPath).standardizedFileURL
                 } catch {
-                    print("Could not resolve symbolic link for cloud storage folder: \(error)")
-                    print("Opening in Finder instead")
-                    NSWorkspace.shared.activateFileViewerSelecting([file.url])
+                    print("Could not resolve symbolic link for \(file.name): \(error)")
                 }
-            } else {
-                // Clear selection when navigating to folder
-                selection = []
-                path = file.url
-                print("Navigating to directory: \(file.url)")
+            } else if file.name.lowercased().contains("onedrive") ||
+                        file.name.lowercased().contains("dropbox") ||
+                        file.name.lowercased().contains("google drive") ||
+                        file.name.lowercased().contains("icloud") {
+                do {
+                    let resolvedPath = try fileManager.destinationOfSymbolicLink(atPath: file.url.path)
+                    destinationURL = URL(fileURLWithPath: resolvedPath).standardizedFileURL
+                } catch {
+                    print("Could not resolve symbolic link for cloud storage folder \(file.name): \(error)")
+                }
             }
+            
+            selection = []
+            path = destinationURL
+            print("Navigating to directory: \(destinationURL)")
         } else {
             // Open file with default application
             print("Opening file with default application: \(file.url)")
@@ -3673,8 +3694,133 @@ enum PaneBookmarkKey: String {
 enum SandboxAccessManager {
     private static let leftBookmarkKey = "folderium.bookmark.left"
     private static let rightBookmarkKey = "folderium.bookmark.right"
+    private static var activeScopedURLs: [PaneBookmarkKey: URL] = [:]
     static let defaultDirectory = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         ?? URL(fileURLWithPath: NSHomeDirectory())
+    
+    @MainActor
+    static func prepareNavigation(to url: URL, for pane: PaneBookmarkKey) -> URL? {
+        let candidates = navigationCandidates(for: url)
+        
+        for candidate in candidates where isAccessibleDirectory(candidate) {
+            endActiveAccess(for: pane)
+            return candidate
+        }
+        
+        if let bookmarkedURL = bookmarkedRoot(for: pane) {
+            for candidate in candidates where isWithinBookmarkedRoot(candidate, bookmarkedURL: bookmarkedURL) {
+                if isAccessibleDirectory(candidate) {
+                    return candidate
+                }
+            }
+        }
+        
+        return requestUserAccess(to: candidates.first ?? url, for: pane)
+    }
+    
+    private static func navigationCandidates(for url: URL) -> [URL] {
+        let standardized = url.standardizedFileURL
+        let resolved = standardized.resolvingSymlinksInPath()
+        if resolved == standardized {
+            return [standardized]
+        }
+        return [standardized, resolved]
+    }
+    
+    static func isAccessibleDirectory(_ url: URL) -> Bool {
+        let fileManager = FileManager.default
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory),
+              isDirectory.boolValue,
+              fileManager.isReadableFile(atPath: url.path) else {
+            return false
+        }
+        
+        do {
+            _ = try fileManager.contentsOfDirectory(
+                at: url,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
+            )
+            return true
+        } catch {
+            return false
+        }
+    }
+    
+    private static func bookmarkedRoot(for pane: PaneBookmarkKey) -> URL? {
+        guard let data = UserDefaults.standard.data(forKey: bookmarkKey(for: pane)) else {
+            return nil
+        }
+        
+        var isStale = false
+        return try? URL(
+            resolvingBookmarkData: data,
+            options: .withSecurityScope,
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        )
+    }
+    
+    private static func isWithinBookmarkedRoot(_ url: URL, bookmarkedURL: URL) -> Bool {
+        let target = url.standardizedFileURL.path
+        let root = bookmarkedURL.standardizedFileURL.path
+        return target == root || target.hasPrefix(root + "/")
+    }
+    
+    @MainActor
+    private static func requestUserAccess(to suggestedURL: URL, for pane: PaneBookmarkKey) -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        panel.prompt = "Grant Access"
+        panel.directoryURL = suggestedURL
+        panel.message = "Grant Folderium access to \"\(suggestedURL.lastPathComponent.isEmpty ? suggestedURL.path : suggestedURL.lastPathComponent)\"."
+        
+        guard panel.runModal() == .OK, let selectedURL = panel.url else {
+            return nil
+        }
+        
+        guard selectedURL.startAccessingSecurityScopedResource() else {
+            showAccessDeniedAlert(for: selectedURL)
+            return nil
+        }
+        
+        endActiveAccess(for: pane)
+        activeScopedURLs[pane] = selectedURL
+        saveBookmark(for: pane, url: selectedURL)
+        
+        let candidates = navigationCandidates(for: selectedURL)
+        if let accessibleURL = candidates.first(where: { isAccessibleDirectory($0) }) {
+            return accessibleURL
+        }
+        
+        showAccessDeniedAlert(for: selectedURL)
+        return nil
+    }
+    
+    @MainActor
+    private static func showAccessDeniedAlert(for url: URL) {
+        let alert = NSAlert()
+        alert.messageText = "Cannot Access Folder"
+        alert.informativeText = "Folderium does not have permission to open \"\(url.lastPathComponent)\"."
+        alert.addButton(withTitle: "OK")
+        alert.alertStyle = .warning
+        alert.runModal()
+    }
+    
+    static func endActiveAccess(for pane: PaneBookmarkKey) {
+        if let scopedURL = activeScopedURLs[pane] {
+            scopedURL.stopAccessingSecurityScopedResource()
+            activeScopedURLs[pane] = nil
+        }
+    }
+    
+    static func trackActiveAccess(to url: URL, for pane: PaneBookmarkKey) {
+        activeScopedURLs[pane] = url
+    }
     
     static func saveBookmark(for pane: PaneBookmarkKey, url: URL) {
         do {
@@ -3707,10 +3853,12 @@ enum SandboxAccessManager {
                 saveBookmark(for: pane, url: url)
             }
             
+            endActiveAccess(for: pane)
             guard url.startAccessingSecurityScopedResource() else {
                 print("Failed to access restored bookmark for \(pane.rawValue)")
                 return nil
             }
+            activeScopedURLs[pane] = url
             
             return url
         } catch {
