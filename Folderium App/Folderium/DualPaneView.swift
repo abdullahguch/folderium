@@ -1823,8 +1823,8 @@ struct FilePaneView: View {
     }
     
     private var galleryGridItems: [GridItem] {
-        let minimum: CGFloat = displayMode == .galleryLarge ? 156 : 96
-        return [GridItem(.adaptive(minimum: minimum, maximum: minimum + 28), spacing: 12)]
+        let cellWidth: CGFloat = displayMode == .galleryLarge ? 156 : 96
+        return [GridItem(.adaptive(minimum: cellWidth, maximum: cellWidth), spacing: 12)]
     }
 
     enum FileColumn: String, CaseIterable, Hashable {
@@ -3693,20 +3693,54 @@ final class FileThumbnailLoader {
         
         if isDirectory {
             let icon = NSWorkspace.shared.icon(forFile: url.path)
-            cache.setObject(icon, forKey: cacheKey)
-            return icon
+            let fitted = fittedSquareThumbnail(from: icon, size: size)
+            cache.setObject(fitted, forKey: cacheKey)
+            return fitted
         }
         
         let fileExtension = url.pathExtension.lowercased()
         if Self.directImageExtensions.contains(fileExtension),
            let image = NSImage(contentsOf: url) {
-            cache.setObject(image, forKey: cacheKey)
-            return image
+            let fitted = fittedSquareThumbnail(from: image, size: size)
+            cache.setObject(fitted, forKey: cacheKey)
+            return fitted
         }
         
         let generated = await generateQuickLookThumbnail(for: url, size: size)
-        cache.setObject(generated, forKey: cacheKey)
-        return generated
+        let fitted = fittedSquareThumbnail(from: generated, size: size)
+        cache.setObject(fitted, forKey: cacheKey)
+        return fitted
+    }
+    
+    private func fittedSquareThumbnail(from image: NSImage, size: CGFloat) -> NSImage {
+        let target = NSSize(width: size, height: size)
+        let fitted = NSImage(size: target)
+        fitted.lockFocus()
+        
+        NSColor.clear.setFill()
+        NSBezierPath(rect: NSRect(origin: .zero, size: target)).fill()
+        
+        let source = image.size
+        guard source.width > 0, source.height > 0 else {
+            fitted.unlockFocus()
+            return image
+        }
+        
+        let scale = max(target.width / source.width, target.height / source.height)
+        let drawSize = NSSize(width: source.width * scale, height: source.height * scale)
+        let drawOrigin = NSPoint(
+            x: (target.width - drawSize.width) / 2,
+            y: (target.height - drawSize.height) / 2
+        )
+        image.draw(
+            in: NSRect(origin: drawOrigin, size: drawSize),
+            from: NSRect(origin: .zero, size: source),
+            operation: .sourceOver,
+            fraction: 1.0
+        )
+        
+        fitted.unlockFocus()
+        return fitted
     }
     
     private func generateQuickLookThumbnail(for url: URL, size: CGFloat) async -> NSImage {
@@ -3743,19 +3777,23 @@ struct FileThumbnailView: View {
             RoundedRectangle(cornerRadius: 8)
                 .fill(FolderiumTheme.controlBackground(isSoftDark: softDarkThemeEnabled))
             
-            if let image {
-                Image(nsImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-            } else {
-                Image(systemName: file.iconName)
-                    .font(.system(size: size * 0.34))
-                    .foregroundColor(file.iconColor)
-                    .symbolRenderingMode(.hierarchical)
+            Group {
+                if let image {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Image(systemName: file.iconName)
+                        .font(.system(size: size * 0.34))
+                        .foregroundColor(file.iconColor)
+                        .symbolRenderingMode(.hierarchical)
+                }
             }
+            .frame(width: size, height: size)
+            .clipped()
         }
         .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
         .task(id: "\(file.url.path)-\(Int(size))") {
             let loaded = await FileThumbnailLoader.shared.thumbnail(
                 for: file.url,
@@ -3800,6 +3838,7 @@ struct FileGalleryItemView: View {
     var body: some View {
         VStack(spacing: 8) {
             FileThumbnailView(file: file, size: thumbnailSize)
+                .frame(width: thumbnailSize, height: thumbnailSize)
                 .overlay {
                     RoundedRectangle(cornerRadius: 8)
                         .stroke(isSelected ? Color.accentColor : Color.clear, lineWidth: 2)
@@ -3827,7 +3866,8 @@ struct FileGalleryItemView: View {
             }
         }
         .padding(8)
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .clipped()
         .background(
             RoundedRectangle(cornerRadius: 10)
                 .fill(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
