@@ -476,16 +476,20 @@ struct DualPaneView: View {
             }
         }
         .onAppear {
-            var didRestoreAnyBookmark = false
-            if let restoredLeftPath = SandboxAccessManager.restoreBookmark(for: .left) {
-                leftPath = resolveRestoredPath(savedPathRaw: leftCurrentPathRaw, fallbackRoot: restoredLeftPath)
-                didRestoreAnyBookmark = true
+            let leftRestored = restorePaneOnLaunch(
+                pane: .left,
+                savedPathRaw: leftCurrentPathRaw
+            ) { url in
+                leftPath = url
             }
-            if let restoredRightPath = SandboxAccessManager.restoreBookmark(for: .right) {
-                rightPath = resolveRestoredPath(savedPathRaw: rightCurrentPathRaw, fallbackRoot: restoredRightPath)
-                didRestoreAnyBookmark = true
+            let rightRestored = restorePaneOnLaunch(
+                pane: .right,
+                savedPathRaw: rightCurrentPathRaw
+            ) { url in
+                rightPath = url
             }
-            if !didRestoreAnyBookmark {
+            
+            if !leftRestored && !rightRestored {
                 promptForInitialDownloadsAccess()
             }
             pinnedPaths = sanitizePinnedPaths(from: pinnedPathsRaw)
@@ -494,6 +498,8 @@ struct DualPaneView: View {
             startShortcutMonitor()
         }
         .onDisappear {
+            leftCurrentPathRaw = leftPath.path
+            rightCurrentPathRaw = rightPath.path
             stopShortcutMonitor()
         }
         .onChange(of: shortcutsRaw) { _, _ in
@@ -839,19 +845,32 @@ struct DualPaneView: View {
         }
     }
 
-    private func resolveRestoredPath(savedPathRaw: String, fallbackRoot: URL) -> URL {
-        guard !savedPathRaw.isEmpty else { return fallbackRoot }
-        let candidate = URL(fileURLWithPath: savedPathRaw)
-        guard candidate.path == fallbackRoot.path || candidate.path.hasPrefix(fallbackRoot.path + "/") else {
-            return fallbackRoot
+    private func restorePaneOnLaunch(
+        pane: ActivePane,
+        savedPathRaw: String,
+        assignPath: (URL) -> Void
+    ) -> Bool {
+        let bookmarkKey = paneBookmarkKey(for: pane)
+        _ = SandboxAccessManager.restoreBookmark(for: bookmarkKey)
+        
+        if let savedPath = SandboxAccessManager.restoreSavedPath(savedPathRaw, for: bookmarkKey) {
+            assignPath(savedPath)
+            return true
         }
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory),
-              isDirectory.boolValue,
-              FileManager.default.isReadableFile(atPath: candidate.path) else {
-            return fallbackRoot
+        
+        if let bookmarkRoot = SandboxAccessManager.activeScopedURL(for: bookmarkKey),
+           SandboxAccessManager.isAccessibleDirectory(bookmarkRoot) {
+            assignPath(bookmarkRoot)
+            return true
         }
-        return candidate
+        
+        let defaultDirectory = SandboxAccessManager.defaultDirectory
+        if SandboxAccessManager.isAccessibleDirectory(defaultDirectory) {
+            assignPath(defaultDirectory)
+            return true
+        }
+        
+        return false
     }
 
     private func promptForInitialDownloadsAccess() {
@@ -3703,11 +3722,10 @@ enum SandboxAccessManager {
         let candidates = navigationCandidates(for: url)
         
         for candidate in candidates where isAccessibleDirectory(candidate) {
-            endActiveAccess(for: pane)
             return candidate
         }
         
-        if let bookmarkedURL = bookmarkedRoot(for: pane) {
+        if let bookmarkedURL = ensureBookmarkAccess(for: pane) {
             for candidate in candidates where isWithinBookmarkedRoot(candidate, bookmarkedURL: bookmarkedURL) {
                 if isAccessibleDirectory(candidate) {
                     return candidate
@@ -3716,6 +3734,23 @@ enum SandboxAccessManager {
         }
         
         return requestUserAccess(to: candidates.first ?? url, for: pane)
+    }
+    
+    static func restoreSavedPath(_ savedPathRaw: String, for pane: PaneBookmarkKey) -> URL? {
+        guard !savedPathRaw.isEmpty else { return nil }
+        let candidate = URL(fileURLWithPath: savedPathRaw)
+        return navigationCandidates(for: candidate).first(where: { isAccessibleDirectory($0) })
+    }
+    
+    static func activeScopedURL(for pane: PaneBookmarkKey) -> URL? {
+        activeScopedURLs[pane]
+    }
+    
+    static func ensureBookmarkAccess(for pane: PaneBookmarkKey) -> URL? {
+        if let activeURL = activeScopedURLs[pane], isAccessibleDirectory(activeURL) {
+            return activeURL
+        }
+        return restoreBookmark(for: pane)
     }
     
     private static func navigationCandidates(for url: URL) -> [URL] {
@@ -3746,20 +3781,6 @@ enum SandboxAccessManager {
         } catch {
             return false
         }
-    }
-    
-    private static func bookmarkedRoot(for pane: PaneBookmarkKey) -> URL? {
-        guard let data = UserDefaults.standard.data(forKey: bookmarkKey(for: pane)) else {
-            return nil
-        }
-        
-        var isStale = false
-        return try? URL(
-            resolvingBookmarkData: data,
-            options: .withSecurityScope,
-            relativeTo: nil,
-            bookmarkDataIsStale: &isStale
-        )
     }
     
     private static func isWithinBookmarkedRoot(_ url: URL, bookmarkedURL: URL) -> Bool {
