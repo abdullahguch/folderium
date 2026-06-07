@@ -1434,11 +1434,9 @@ struct DualPaneView: View {
     private func suppressDirectoryWatcher(for directoryURL: URL) {
         let directoryPath = directoryURL.standardizedFileURL.path
         watcherSuppressedDirectoryPaths.insert(directoryPath)
-        Task {
+        Task { @MainActor in
             try? await Task.sleep(nanoseconds: 600_000_000)
-            await MainActor.run {
-                watcherSuppressedDirectoryPaths.remove(directoryPath)
-            }
+            _ = watcherSuppressedDirectoryPaths.remove(directoryPath)
         }
     }
     
