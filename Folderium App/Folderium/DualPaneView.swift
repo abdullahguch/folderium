@@ -1,5 +1,7 @@
 import SwiftUI
+import AppKit
 import Darwin
+import QuickLookThumbnailing
 import UniformTypeIdentifiers
 
 enum ActivePane {
@@ -35,7 +37,9 @@ struct DualPaneView: View {
     @State private var showDeleteConfirmation: Bool = false
     @State private var filesToDelete: [URL] = []
     @State private var deleteIntent: DeleteIntent = .permanent
-    @State private var refreshTrigger: UUID = UUID()
+    @State private var leftRefreshTrigger: UUID = UUID()
+    @State private var rightRefreshTrigger: UUID = UUID()
+    @State private var watcherSuppressedDirectoryPaths: Set<String> = []
     @State private var activePane: ActivePane = .left // Track which pane is currently active
     @State private var clipboardCheckTrigger: UUID = UUID() // To check clipboard state
     @State private var isCutOperation: Bool = false // Track if last operation was cut
@@ -312,6 +316,7 @@ struct DualPaneView: View {
                             
                             VStack(spacing: 0) {
                             FilePaneView(
+                                paneStorageID: "left",
                                 path: $leftPath,
                                 selection: $leftSelection,
                                 searchText: $leftSearchText,
@@ -320,8 +325,9 @@ struct DualPaneView: View {
                                 title: "Left Pane",
                                 isActive: activePane == .left,
                                 onOpenInTerminal: { openInTerminal(leftPath) },
-                                onRefresh: { refreshTrigger = UUID() },
-                                refreshTrigger: refreshTrigger,
+                                refreshTrigger: leftRefreshTrigger,
+                                watcherSuppressedDirectoryPaths: watcherSuppressedDirectoryPaths,
+                                onSuppressDirectoryWatcher: suppressDirectoryWatcher,
                                 onBulkCompress: compressSelectedFiles,
                                 canNavigateBack: !leftBackHistory.isEmpty,
                                 canNavigateForward: !leftForwardHistory.isEmpty,
@@ -402,6 +408,7 @@ struct DualPaneView: View {
                             
                             VStack(spacing: 0) {
                             FilePaneView(
+                                paneStorageID: "right",
                                 path: $rightPath,
                                 selection: $rightSelection,
                                 searchText: $rightSearchText,
@@ -410,8 +417,9 @@ struct DualPaneView: View {
                                 title: "Right Pane",
                                 isActive: activePane == .right,
                                 onOpenInTerminal: { openInTerminal(rightPath) },
-                                onRefresh: { refreshTrigger = UUID() },
-                                refreshTrigger: refreshTrigger,
+                                refreshTrigger: rightRefreshTrigger,
+                                watcherSuppressedDirectoryPaths: watcherSuppressedDirectoryPaths,
+                                onSuppressDirectoryWatcher: suppressDirectoryWatcher,
                                 onBulkCompress: compressSelectedFiles,
                                 canNavigateBack: !rightBackHistory.isEmpty,
                                 canNavigateForward: !rightForwardHistory.isEmpty,
@@ -522,12 +530,12 @@ struct DualPaneView: View {
                 paneSplitRatio = defaultPaneSplitRatio
             }
             paneLayoutEpoch += 1
-            refreshTrigger = UUID()
+            refreshBothPanes()
         }
         .onChange(of: showNavigationPane) { _, _ in
             // Apply the same stable-reset approach as preview toggling.
             paneLayoutEpoch += 1
-            refreshTrigger = UUID()
+            refreshBothPanes()
         }
     }
     
@@ -998,7 +1006,7 @@ struct DualPaneView: View {
             do {
                 try await FileManager.default.unmountVolume(at: url, options: [])
                 await MainActor.run {
-                    refreshTrigger = UUID()
+                    refreshBothPanes()
                 }
             } catch {
                 await MainActor.run {
@@ -1083,7 +1091,8 @@ struct DualPaneView: View {
         do {
             try FileManager.default.moveItem(at: selectedURL, to: newURL)
             recordMovedItemsBatch(title: "Rename", pairs: [(from: selectedURL, to: newURL)])
-            refreshTrigger = UUID()
+            suppressDirectoryWatcher(for: selectedURL.deletingLastPathComponent())
+            refreshPane(activePane)
             if activePane == .left {
                 leftSelection = [newURL]
             } else {
@@ -1203,8 +1212,7 @@ struct DualPaneView: View {
                             }
                             
                             await MainActor.run {
-                                // Refresh both panes
-                                refreshTrigger = UUID()
+                                refreshBothPanes()
                                 if isCutOperation, !movedPairs.isEmpty {
                                     recordMovedItemsBatch(title: "Move via Paste", pairs: movedPairs)
                                 }
@@ -1356,8 +1364,7 @@ struct DualPaneView: View {
                         print("Bulk compression completed successfully")
                         
                         await MainActor.run {
-                            // Refresh both panes
-                            refreshTrigger = UUID()
+                            refreshBothPanes()
                         }
                     } catch {
                         print("Error compressing files: \(error)")
@@ -1407,8 +1414,32 @@ struct DualPaneView: View {
             onSelectionChange?(rightSelection)
         }
         
-        // Trigger refresh of both panes
-        refreshTrigger = UUID()
+        refreshPane(activePane)
+    }
+    
+    private func refreshPane(_ pane: ActivePane) {
+        switch pane {
+        case .left:
+            leftRefreshTrigger = UUID()
+        case .right:
+            rightRefreshTrigger = UUID()
+        }
+    }
+    
+    private func refreshBothPanes() {
+        leftRefreshTrigger = UUID()
+        rightRefreshTrigger = UUID()
+    }
+    
+    private func suppressDirectoryWatcher(for directoryURL: URL) {
+        let directoryPath = directoryURL.standardizedFileURL.path
+        watcherSuppressedDirectoryPaths.insert(directoryPath)
+        Task {
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            await MainActor.run {
+                watcherSuppressedDirectoryPaths.remove(directoryPath)
+            }
+        }
     }
     
     private func recordMovedItemsBatch(title: String, pairs: [(from: URL, to: URL)]) {
@@ -1436,7 +1467,7 @@ struct DualPaneView: View {
             await MainActor.run {
                 if !reversedPairs.isEmpty {
                     redoStack.append(batch)
-                    refreshTrigger = UUID()
+                    refreshBothPanes()
                 } else {
                     // Keep user action recoverable even if filesystem state changed unexpectedly.
                     undoStack.append(batch)
@@ -1461,7 +1492,7 @@ struct DualPaneView: View {
             await MainActor.run {
                 if !reappliedPairs.isEmpty {
                     undoStack.append(batch)
-                    refreshTrigger = UUID()
+                    refreshBothPanes()
                 } else {
                     // Keep user action recoverable even if filesystem state changed unexpectedly.
                     redoStack.append(batch)
@@ -1542,7 +1573,7 @@ struct DualPaneView: View {
         case .compressSelected:
             compressSelectedFiles()
         case .refreshActivePane:
-            refreshTrigger = UUID()
+            refreshPane(activePane)
         case .openTerminalActivePane:
             openInTerminal(activePane == .left ? leftPath : rightPath)
         case .navigateBackActivePane:
@@ -1600,7 +1631,8 @@ struct DualPaneView: View {
                 rightSelection = [newFolderURL]
                 onSelectionChange?(rightSelection)
             }
-            refreshTrigger = UUID()
+            suppressDirectoryWatcher(for: targetDirectory)
+            refreshPane(activePane)
         } catch {
             print("Error creating folder in active pane: \(error)")
         }
@@ -1611,6 +1643,9 @@ struct FilePaneView: View {
     @AppStorage("folderium.softDarkThemeEnabled") private var softDarkThemeEnabled: Bool = false
     @AppStorage("folderium.globalFontSize") private var globalFontSize: Double = 12
     @AppStorage("folderium.filePaneColumnsLayout") private var columnLayoutRaw: String = ""
+    @AppStorage private var sortOrderRaw: String
+    @AppStorage private var sortDirectionRaw: String
+    @AppStorage private var displayModeRaw: String
     @Binding var path: URL
     @Binding var selection: Set<URL>
     @Binding var searchText: String
@@ -1619,8 +1654,9 @@ struct FilePaneView: View {
     let title: String
     let isActive: Bool
     let onOpenInTerminal: () -> Void
-    let onRefresh: () -> Void
     let refreshTrigger: UUID
+    let watcherSuppressedDirectoryPaths: Set<String>
+    let onSuppressDirectoryWatcher: (URL) -> Void
     let onBulkCompress: () -> Void
     let canNavigateBack: Bool
     let canNavigateForward: Bool
@@ -1637,8 +1673,6 @@ struct FilePaneView: View {
     @State private var displayedFiles: [FileItem] = []
     @State private var isLoading: Bool = false
     @State private var errorMessage: String?
-    @State private var sortOrder: SortOrder = .name
-    @State private var sortDirection: SortDirection = .ascending
     @State private var columnOrder: [FileColumn] = FileColumn.defaultOrder
     @State private var hiddenColumns: Set<FileColumn> = []
     @State private var columnWidths: [FileColumn: CGFloat] = FileColumn.defaultWidths
@@ -1677,7 +1711,7 @@ struct FilePaneView: View {
         case copy
     }
     
-    enum SortOrder: CaseIterable {
+    enum SortOrder: String, CaseIterable {
         case name, type, size, modified
         
         var displayName: String {
@@ -1690,8 +1724,107 @@ struct FilePaneView: View {
         }
     }
     
-    enum SortDirection {
+    enum SortDirection: String {
         case ascending, descending
+    }
+    
+    enum DisplayMode: String, CaseIterable {
+        case list
+        case gallerySmall
+        case galleryLarge
+        
+        var title: String {
+            switch self {
+            case .list: return "List"
+            case .gallerySmall: return "Gallery (Small)"
+            case .galleryLarge: return "Gallery (Large)"
+            }
+        }
+        
+        var pickerIcon: String {
+            switch self {
+            case .list: return "list.bullet"
+            case .gallerySmall: return "square.grid.2x2"
+            case .galleryLarge: return "square.grid.3x3.fill"
+            }
+        }
+        
+        var isGallery: Bool {
+            self != .list
+        }
+    }
+    
+    init(
+        paneStorageID: String,
+        path: Binding<URL>,
+        selection: Binding<Set<URL>>,
+        searchText: Binding<String>,
+        isSearching: Binding<Bool>,
+        showHiddenFiles: Bool,
+        title: String,
+        isActive: Bool,
+        onOpenInTerminal: @escaping () -> Void,
+        refreshTrigger: UUID,
+        watcherSuppressedDirectoryPaths: Set<String>,
+        onSuppressDirectoryWatcher: @escaping (URL) -> Void,
+        onBulkCompress: @escaping () -> Void,
+        canNavigateBack: Bool,
+        canNavigateForward: Bool,
+        onNavigateBack: @escaping () -> Void,
+        onNavigateForward: @escaping () -> Void,
+        onNavigateUp: @escaping () -> Void,
+        canPasteFromClipboard: @escaping () -> Bool,
+        onPasteIntoPath: @escaping (URL?) -> Void,
+        onRecordMoveBatch: @escaping (_ title: String, _ pairs: [(from: URL, to: URL)]) -> Void,
+        onDisplayedURLsChange: @escaping ([URL]) -> Void,
+        onFocus: @escaping () -> Void
+    ) {
+        _sortOrderRaw = AppStorage(wrappedValue: SortOrder.name.rawValue, "folderium.\(paneStorageID).sortOrder")
+        _sortDirectionRaw = AppStorage(wrappedValue: SortDirection.ascending.rawValue, "folderium.\(paneStorageID).sortDirection")
+        _displayModeRaw = AppStorage(wrappedValue: DisplayMode.list.rawValue, "folderium.\(paneStorageID).displayMode")
+        _path = path
+        _selection = selection
+        _searchText = searchText
+        _isSearching = isSearching
+        self.showHiddenFiles = showHiddenFiles
+        self.title = title
+        self.isActive = isActive
+        self.onOpenInTerminal = onOpenInTerminal
+        self.refreshTrigger = refreshTrigger
+        self.watcherSuppressedDirectoryPaths = watcherSuppressedDirectoryPaths
+        self.onSuppressDirectoryWatcher = onSuppressDirectoryWatcher
+        self.onBulkCompress = onBulkCompress
+        self.canNavigateBack = canNavigateBack
+        self.canNavigateForward = canNavigateForward
+        self.onNavigateBack = onNavigateBack
+        self.onNavigateForward = onNavigateForward
+        self.onNavigateUp = onNavigateUp
+        self.canPasteFromClipboard = canPasteFromClipboard
+        self.onPasteIntoPath = onPasteIntoPath
+        self.onRecordMoveBatch = onRecordMoveBatch
+        self.onDisplayedURLsChange = onDisplayedURLsChange
+        self.onFocus = onFocus
+    }
+    
+    private var sortOrder: SortOrder {
+        SortOrder(rawValue: sortOrderRaw) ?? .name
+    }
+    
+    private var sortDirection: SortDirection {
+        SortDirection(rawValue: sortDirectionRaw) ?? .ascending
+    }
+    
+    private var displayMode: DisplayMode {
+        DisplayMode(rawValue: displayModeRaw) ?? .list
+    }
+    
+    private var galleryThumbnailSize: CGFloat {
+        displayMode == .galleryLarge ? 128 : 72
+    }
+    
+    private var galleryGridItems: [GridItem] {
+        let minimum: CGFloat = displayMode == .galleryLarge ? 156 : 96
+        return [GridItem(.adaptive(minimum: minimum, maximum: minimum + 28), spacing: 12)]
     }
 
     enum FileColumn: String, CaseIterable, Hashable {
@@ -1830,10 +1963,10 @@ struct FilePaneView: View {
         .onChange(of: showHiddenFiles) { _, _ in
             loadFiles()
         }
-        .onChange(of: sortOrder) { _, _ in
+        .onChange(of: sortOrderRaw) { _, _ in
             applyFiltersAndSorting()
         }
-        .onChange(of: sortDirection) { _, _ in
+        .onChange(of: sortDirectionRaw) { _, _ in
             applyFiltersAndSorting()
         }
         .onChange(of: isAdvancedSearchEnabled) { _, _ in
@@ -2047,6 +2180,8 @@ struct FilePaneView: View {
                 .buttonStyle(.bordered)
                 .help("Edit full path")
             }
+            
+            viewModePicker
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
@@ -2059,6 +2194,28 @@ struct FilePaneView: View {
     }
     
     @ViewBuilder
+    private var viewModePicker: some View {
+        Menu {
+            ForEach(DisplayMode.allCases, id: \.self) { mode in
+                Button {
+                    displayModeRaw = mode.rawValue
+                } label: {
+                    HStack {
+                        if displayMode == mode {
+                            Image(systemName: "checkmark")
+                        }
+                        Label(mode.title, systemImage: mode.pickerIcon)
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: displayMode.pickerIcon)
+        }
+        .buttonStyle(.bordered)
+        .help("View mode")
+    }
+    
+    @ViewBuilder
     private var fileListView: some View {
         if isAdvancedSearchEnabled {
             advancedSearchResultsView
@@ -2066,6 +2223,8 @@ struct FilePaneView: View {
             loadingView
         } else if let errorMessage = errorMessage {
             errorView(errorMessage)
+        } else if displayMode.isGallery {
+            fileGallery
         } else {
             fileTable
         }
@@ -2189,6 +2348,119 @@ struct FilePaneView: View {
             Divider()
             tableContent
             statusBar
+        }
+    }
+    
+    @ViewBuilder
+    private var fileGallery: some View {
+        VStack(spacing: 0) {
+            galleryHeader
+            Divider()
+            galleryContent
+            statusBar
+        }
+    }
+    
+    @ViewBuilder
+    private var galleryHeader: some View {
+        HStack(spacing: 8) {
+            Text("Sorted by \(sortOrder.displayName)")
+                .font(paneTinyFont)
+                .foregroundColor(.secondary)
+            
+            Image(systemName: sortDirection == .ascending ? "chevron.up" : "chevron.down")
+                .font(paneTinyFont)
+                .foregroundColor(.secondary)
+            
+            Spacer()
+            
+            Menu {
+                ForEach(SortOrder.allCases, id: \.self) { order in
+                    Button {
+                        sortBy(order)
+                    } label: {
+                        HStack {
+                            if sortOrder == order {
+                                Image(systemName: "checkmark")
+                            }
+                            Text(order.displayName)
+                        }
+                    }
+                }
+            } label: {
+                Label("Sort", systemImage: "arrow.up.arrow.down")
+            }
+            .menuStyle(.borderlessButton)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(FolderiumTheme.controlBackground(isSoftDark: softDarkThemeEnabled))
+    }
+    
+    @ViewBuilder
+    private var galleryContent: some View {
+        ScrollView {
+            LazyVGrid(columns: galleryGridItems, spacing: 12) {
+                ForEach(displayedFiles, id: \.url) { file in
+                    FileGalleryItemView(
+                        file: file,
+                        thumbnailSize: galleryThumbnailSize,
+                        isSelected: selection.contains(file.url),
+                        selectionCount: selection.count,
+                        isPartOfSelection: selection.contains(file.url),
+                        isInlineRenaming: inlineRenamingURL == file.url,
+                        inlineRenameText: Binding(
+                            get: { inlineRenameText },
+                            set: { inlineRenameText = $0 }
+                        ),
+                        onSelectWithModifiers: { isCommand, isShift in
+                            handleRowClick(file.url, isCommandPressed: isCommand, isShiftPressed: isShift)
+                        },
+                        onDoubleClick: { handleDoubleClick(file) },
+                        onCommitInlineRename: commitInlineRename,
+                        onCancelInlineRename: cancelInlineRename,
+                        onFileOperation: {
+                            loadFiles()
+                        },
+                        onRecordMoveBatch: onRecordMoveBatch,
+                        canPasteFromClipboard: canPasteFromClipboard(),
+                        onPasteIntoFolder: { folderURL in
+                            onPasteIntoPath(folderURL)
+                        },
+                        onBulkCompress: onBulkCompress,
+                        onDropToFolder: { folderURL, providers in
+                            handleDrop(providers: providers, destinationFolder: folderURL)
+                        },
+                        selectedURLsProvider: {
+                            Array(selection).sorted { $0.path < $1.path }
+                        },
+                        onFocus: onFocus
+                    )
+                }
+            }
+            .padding(12)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onDrop(of: [.fileURL, .plainText], isTargeted: nil) { providers in
+            handleDrop(providers: providers, destinationFolder: nil)
+        }
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            TapGesture().onEnded {
+                onFocus()
+            }
+        )
+        .contextMenu {
+            EmptyAreaContextMenu(
+                currentPath: path,
+                canPasteFromClipboard: canPasteFromClipboard(),
+                onPaste: {
+                    onPasteIntoPath(nil)
+                },
+                onFileOperation: {
+                    loadFiles()
+                }
+            )
         }
     }
     
@@ -2413,9 +2685,8 @@ struct FilePaneView: View {
                         onDoubleClick: { handleDoubleClick(file) },
                         onCommitInlineRename: commitInlineRename,
                         onCancelInlineRename: cancelInlineRename,
-                        onFileOperation: { 
+                        onFileOperation: {
                             loadFiles()
-                            onRefresh()
                         },
                         onRecordMoveBatch: onRecordMoveBatch,
                         canPasteFromClipboard: canPasteFromClipboard(),
@@ -2454,9 +2725,8 @@ struct FilePaneView: View {
                 onPaste: {
                     onPasteIntoPath(nil)
                 },
-                onFileOperation: { 
+                onFileOperation: {
                     loadFiles()
-                    onRefresh()
                 }
             )
         }
@@ -2498,10 +2768,10 @@ struct FilePaneView: View {
     
     private func sortBy(_ order: SortOrder) {
         if sortOrder == order {
-            sortDirection = sortDirection == .ascending ? .descending : .ascending
+            sortDirectionRaw = (sortDirection == .ascending ? SortDirection.descending : SortDirection.ascending).rawValue
         } else {
-            sortOrder = order
-            sortDirection = .ascending
+            sortOrderRaw = order.rawValue
+            sortDirectionRaw = SortDirection.ascending.rawValue
         }
     }
 
@@ -2646,10 +2916,9 @@ struct FilePaneView: View {
         do {
             try FileManager.default.moveItem(at: sourceURL, to: destinationURL)
             onRecordMoveBatch("Rename", [(from: sourceURL, to: destinationURL)])
-            selection = [destinationURL]
+            onSuppressDirectoryWatcher(sourceURL.deletingLastPathComponent())
+            applyRenameInPlace(from: sourceURL, to: destinationURL)
             cancelInlineRename()
-            loadFiles()
-            onRefresh()
         } catch {
             let alert = NSAlert()
             alert.messageText = "Rename Failed"
@@ -2664,6 +2933,20 @@ struct FilePaneView: View {
     private func cancelInlineRename() {
         inlineRenamingURL = nil
         inlineRenameText = ""
+    }
+    
+    private func applyRenameInPlace(from sourceURL: URL, to destinationURL: URL) {
+        if let index = files.firstIndex(where: { $0.url == sourceURL }) {
+            files[index] = FileItem(url: destinationURL)
+        }
+        selection = Set(selection.map { $0 == sourceURL ? destinationURL : $0 })
+        if keyboardSelectionAnchor == sourceURL {
+            keyboardSelectionAnchor = destinationURL
+        }
+        if keyboardSelectionFocus == sourceURL {
+            keyboardSelectionFocus = destinationURL
+        }
+        applyFiltersAndSorting()
     }
     
     private func selectRange(to url: URL) {
@@ -2967,11 +3250,20 @@ struct FilePaneView: View {
     }
     
     private func scheduleFilesystemRefresh() {
+        guard !watcherSuppressedDirectoryPaths.contains(path.standardizedFileURL.path) else {
+            return
+        }
+        
         watcherDebounceTask?.cancel()
         watcherDebounceTask = Task {
             try? await Task.sleep(nanoseconds: 200_000_000)
             guard !Task.isCancelled else { return }
-            loadFiles()
+            await MainActor.run {
+                guard !watcherSuppressedDirectoryPaths.contains(path.standardizedFileURL.path) else {
+                    return
+                }
+                loadFiles()
+            }
         }
     }
     
@@ -3167,9 +3459,8 @@ struct FilePaneView: View {
                 }
                 
                 await MainActor.run {
-                    // Refresh the file list
+                    onSuppressDirectoryWatcher(destinationFolder)
                     loadFiles()
-                    onRefresh()
                     if operation == .move, !movedPairs.isEmpty {
                         onRecordMoveBatch("Move via Drag and Drop", movedPairs)
                     }
@@ -3383,6 +3674,249 @@ private struct PinnedLocationDropDelegate: DropDelegate {
     }
 
     func dropExited(info: DropInfo) {}
+}
+
+final class FileThumbnailLoader {
+    static let shared = FileThumbnailLoader()
+    private let cache = NSCache<NSString, NSImage>()
+    private static let directImageExtensions: Set<String> = [
+        "jpg", "jpeg", "png", "gif", "bmp", "tiff", "tif", "webp", "heic", "heif"
+    ]
+    
+    private init() {}
+    
+    func thumbnail(for url: URL, isDirectory: Bool, size: CGFloat) async -> NSImage {
+        let cacheKey = "\(url.path)|\(Int(size))" as NSString
+        if let cached = cache.object(forKey: cacheKey) {
+            return cached
+        }
+        
+        if isDirectory {
+            let icon = NSWorkspace.shared.icon(forFile: url.path)
+            cache.setObject(icon, forKey: cacheKey)
+            return icon
+        }
+        
+        let fileExtension = url.pathExtension.lowercased()
+        if Self.directImageExtensions.contains(fileExtension),
+           let image = NSImage(contentsOf: url) {
+            cache.setObject(image, forKey: cacheKey)
+            return image
+        }
+        
+        let generated = await generateQuickLookThumbnail(for: url, size: size)
+        cache.setObject(generated, forKey: cacheKey)
+        return generated
+    }
+    
+    private func generateQuickLookThumbnail(for url: URL, size: CGFloat) async -> NSImage {
+        await withCheckedContinuation { continuation in
+            let scale = NSScreen.main?.backingScaleFactor ?? 2
+            let request = QLThumbnailGenerator.Request(
+                fileAt: url,
+                size: CGSize(width: size, height: size),
+                scale: scale,
+                representationTypes: .thumbnail
+            )
+            
+            QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { representation, _ in
+                if let representation {
+                    continuation.resume(returning: representation.nsImage)
+                } else {
+                    continuation.resume(returning: NSWorkspace.shared.icon(forFile: url.path))
+                }
+            }
+        }
+    }
+}
+
+struct FileThumbnailView: View {
+    @AppStorage("folderium.softDarkThemeEnabled") private var softDarkThemeEnabled: Bool = false
+    
+    let file: FileItem
+    let size: CGFloat
+    
+    @State private var image: NSImage?
+    
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(FolderiumTheme.controlBackground(isSoftDark: softDarkThemeEnabled))
+            
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            } else {
+                Image(systemName: file.iconName)
+                    .font(.system(size: size * 0.34))
+                    .foregroundColor(file.iconColor)
+                    .symbolRenderingMode(.hierarchical)
+            }
+        }
+        .frame(width: size, height: size)
+        .task(id: "\(file.url.path)-\(Int(size))") {
+            let loaded = await FileThumbnailLoader.shared.thumbnail(
+                for: file.url,
+                isDirectory: file.isDirectory,
+                size: size
+            )
+            image = loaded
+        }
+    }
+}
+
+struct FileGalleryItemView: View {
+    @AppStorage("folderium.softDarkThemeEnabled") private var softDarkThemeEnabled: Bool = false
+    @AppStorage("folderium.globalFontSize") private var globalFontSize: Double = 12
+    @FocusState private var inlineRenameFieldFocused: Bool
+    
+    let file: FileItem
+    let thumbnailSize: CGFloat
+    let isSelected: Bool
+    let selectionCount: Int
+    let isPartOfSelection: Bool
+    let isInlineRenaming: Bool
+    @Binding var inlineRenameText: String
+    let onSelectWithModifiers: (Bool, Bool) -> Void
+    let onDoubleClick: () -> Void
+    let onCommitInlineRename: () -> Void
+    let onCancelInlineRename: () -> Void
+    let onFileOperation: () -> Void
+    let onRecordMoveBatch: (_ title: String, _ pairs: [(from: URL, to: URL)]) -> Void
+    let canPasteFromClipboard: Bool
+    let onPasteIntoFolder: (URL) -> Void
+    let onBulkCompress: () -> Void
+    let onDropToFolder: (URL?, [NSItemProvider]) -> Bool
+    let selectedURLsProvider: () -> [URL]
+    let onFocus: () -> Void
+    private static let internalDragPrefix = "folderium-internal-drag-v1"
+    
+    private var labelFont: Font {
+        .system(size: CGFloat(max(globalFontSize - (thumbnailSize > 80 ? 1 : 2), 9)))
+    }
+    
+    var body: some View {
+        VStack(spacing: 8) {
+            FileThumbnailView(file: file, size: thumbnailSize)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(isSelected ? Color.accentColor : Color.clear, lineWidth: 2)
+                }
+            
+            if isInlineRenaming {
+                TextField("", text: $inlineRenameText)
+                    .textFieldStyle(.roundedBorder)
+                    .font(labelFont)
+                    .multilineTextAlignment(.center)
+                    .focused($inlineRenameFieldFocused)
+                    .onSubmit {
+                        onCommitInlineRename()
+                    }
+                    .onExitCommand {
+                        onCancelInlineRename()
+                    }
+            } else {
+                Text(file.name)
+                    .font(labelFont)
+                    .foregroundColor(.primary)
+                    .lineLimit(thumbnailSize > 80 ? 3 : 2)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
+        )
+        .contentShape(Rectangle())
+        .overlay {
+            RowMouseCaptureView { event in
+                let modifierFlags = event.modifierFlags
+                let isCommandPressed = modifierFlags.contains(.command)
+                let isShiftPressed = modifierFlags.contains(.shift)
+                let shouldPreserveMultiSelection =
+                    !isCommandPressed &&
+                    !isShiftPressed &&
+                    selectionCount > 1 &&
+                    isPartOfSelection
+                
+                if !shouldPreserveMultiSelection {
+                    onSelectWithModifiers(isCommandPressed, isShiftPressed)
+                }
+                onFocus()
+                
+                if event.clickCount >= 2 {
+                    onDoubleClick()
+                }
+            }
+        }
+        .onDrop(of: [.fileURL, .plainText], isTargeted: nil) { providers in
+            onDropToFolder(file.isDirectory ? file.url : nil, providers)
+        }
+        .contextMenu {
+            FileContextMenu(
+                file: file,
+                currentSelectionCount: selectionCount,
+                onFileOperation: onFileOperation,
+                onSelect: {
+                    onSelectWithModifiers(false, false)
+                },
+                onRecordMoveBatch: onRecordMoveBatch,
+                canPasteFromClipboard: canPasteFromClipboard,
+                onPasteIntoFolder: onPasteIntoFolder,
+                onBulkCompress: onBulkCompress
+            )
+        }
+        .onDrag {
+            let draggedURLs = dragSelectionURLs()
+            let payload = Self.internalDragPrefix + "\n" + draggedURLs.map(\.path).joined(separator: "\n")
+            return NSItemProvider(object: payload as NSString)
+        } preview: {
+            dragPreview
+        }
+        .onAppear {
+            if isInlineRenaming {
+                inlineRenameFieldFocused = true
+            }
+        }
+        .onChange(of: isInlineRenaming) { _, newValue in
+            inlineRenameFieldFocused = newValue
+        }
+    }
+    
+    private func dragSelectionURLs() -> [URL] {
+        if isPartOfSelection, selectionCount > 0 {
+            return selectedURLsProvider()
+        }
+        return [file.url]
+    }
+    
+    @ViewBuilder
+    private var dragPreview: some View {
+        let draggedURLs = dragSelectionURLs()
+        HStack(spacing: 8) {
+            Image(systemName: draggedURLs.count > 1 ? "doc.on.doc.fill" : file.iconName)
+                .foregroundColor(draggedURLs.count > 1 ? .blue : file.iconColor)
+                .symbolRenderingMode(.hierarchical)
+            
+            if draggedURLs.count > 1 {
+                Text("\(draggedURLs.count) items")
+                    .font(.system(size: max(globalFontSize - 1, 11), weight: .semibold))
+            } else {
+                Text(file.name)
+                    .font(.system(size: max(globalFontSize - 1, 11), weight: .semibold))
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(FolderiumTheme.controlBackground(isSoftDark: softDarkThemeEnabled))
+        .cornerRadius(8)
+    }
 }
 
 struct FileRowView: View {
