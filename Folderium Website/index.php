@@ -61,6 +61,11 @@
 								>Download</a
 							>
 							<a
+								href="privacy-policy.php"
+								class="text-gray-600 hover:text-folderium-blue px-3 py-2 rounded-md text-sm font-medium transition-colors"
+								>Privacy</a
+							>
+							<a
 								href="#github"
 								class="text-gray-600 hover:text-folderium-blue px-3 py-2 rounded-md text-sm font-medium transition-colors"
 								>GitHub</a
@@ -108,6 +113,11 @@
 						href="#download"
 						class="text-gray-600 hover:text-folderium-blue block px-4 py-4 rounded-lg text-lg font-medium transition-colors hover:bg-gray-50"
 						>Download</a
+					>
+					<a
+						href="privacy-policy.php"
+						class="text-gray-600 hover:text-folderium-blue block px-4 py-4 rounded-lg text-lg font-medium transition-colors hover:bg-gray-50"
+						>Privacy</a
 					>
 					<a
 						href="https://github.com/abdullahguch/folderium"
@@ -394,6 +404,9 @@
 					<div>
 						<h3 class="text-lg font-semibold mb-4">Legal</h3>
 						<ul class="space-y-2 text-gray-400">
+							<li>
+								<a href="privacy-policy.php" class="hover:text-white transition-colors">Privacy Policy</a>
+							</li>
 							<li>
 								<a
 									href="https://github.com/abdullahguch/folderium/blob/main/LICENSE"

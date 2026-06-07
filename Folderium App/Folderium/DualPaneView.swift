@@ -3715,7 +3715,18 @@ final class FileThumbnailLoader {
     
     private init() {}
     
-    func thumbnail(for url: URL, isDirectory: Bool, size: CGFloat) async -> NSImage {
+    func thumbnail(for url: URL, isDirectory: Bool, size: CGFloat, scale: CGFloat) async -> NSImage {
+        await Task.detached(priority: .utility) {
+            await FileThumbnailLoader.shared.loadThumbnail(
+                for: url,
+                isDirectory: isDirectory,
+                size: size,
+                scale: scale
+            )
+        }.value
+    }
+    
+    private func loadThumbnail(for url: URL, isDirectory: Bool, size: CGFloat, scale: CGFloat) async -> NSImage {
         let cacheKey = "\(url.path)|\(Int(size))" as NSString
         if let cached = cache.object(forKey: cacheKey) {
             return cached
@@ -3736,7 +3747,7 @@ final class FileThumbnailLoader {
             return fitted
         }
         
-        let generated = await generateQuickLookThumbnail(for: url, size: size)
+        let generated = await generateQuickLookThumbnail(for: url, size: size, scale: scale)
         let fitted = fittedSquareThumbnail(from: generated, size: size)
         cache.setObject(fitted, forKey: cacheKey)
         return fitted
@@ -3773,9 +3784,8 @@ final class FileThumbnailLoader {
         return fitted
     }
     
-    private func generateQuickLookThumbnail(for url: URL, size: CGFloat) async -> NSImage {
+    private func generateQuickLookThumbnail(for url: URL, size: CGFloat, scale: CGFloat) async -> NSImage {
         await withCheckedContinuation { continuation in
-            let scale = NSScreen.main?.backingScaleFactor ?? 2
             let request = QLThumbnailGenerator.Request(
                 fileAt: url,
                 size: CGSize(width: size, height: size),
@@ -3825,11 +3835,14 @@ struct FileThumbnailView: View {
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .task(id: "\(file.url.path)-\(Int(size))") {
+            let scale = NSScreen.main?.backingScaleFactor ?? 2
             let loaded = await FileThumbnailLoader.shared.thumbnail(
                 for: file.url,
                 isDirectory: file.isDirectory,
-                size: size
+                size: size,
+                scale: scale
             )
+            guard !Task.isCancelled else { return }
             image = loaded
         }
     }
