@@ -3201,7 +3201,7 @@ struct FilePaneView: View {
     }
     
     @MainActor
-    private func askDropConflictChoice(sourceURL: URL, destinationURL: URL) -> DropConflictChoice {
+    private func askDropConflictChoice(sourceURL: URL, destinationURL: URL) async -> DropConflictChoice {
         let alert = NSAlert()
         alert.messageText = "File Conflict"
         alert.informativeText = "'\(destinationURL.lastPathComponent)' already exists.\nChoose how to continue."
