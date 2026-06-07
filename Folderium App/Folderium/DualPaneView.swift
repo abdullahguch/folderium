@@ -2469,7 +2469,7 @@ struct FilePaneView: View {
         HStack(spacing: 0) {
             ForEach(Array(visibleColumns.enumerated()), id: \.element) { index, column in
                 columnHeaderButton(for: column)
-                    .frame(width: effectiveColumnWidth(for: column), alignment: .leading)
+                    .frame(width: effectiveColumnWidth(for: column), alignment: columnHeaderAlignment(for: column))
             }
 
             Spacer(minLength: 0)
@@ -2589,21 +2589,51 @@ struct FilePaneView: View {
         case .modified: return .modified
         }
     }
+    
+    private func columnHeaderAlignment(for column: FileColumn) -> Alignment {
+        switch column {
+        case .size, .modified:
+            return .trailing
+        default:
+            return .leading
+        }
+    }
 
     @ViewBuilder
     private func columnHeaderButton(for column: FileColumn) -> some View {
+        let isTrailing = column == .size || column == .modified
+        
         Button(action: { sortBy(sortOrder(for: column)) }) {
             HStack(spacing: 4) {
-                Text(column.title)
-                    .font(paneSmallFont)
-                    .fontWeight(.medium)
-                    .lineLimit(1)
-                if sortOrder == sortOrder(for: column) {
-                    Image(systemName: sortDirection == .ascending ? "chevron.up" : "chevron.down")
-                        .font(paneTinyFont)
+                if isTrailing {
+                    Spacer(minLength: 0)
+                    
+                    if sortOrder == sortOrder(for: column) {
+                        Image(systemName: sortDirection == .ascending ? "chevron.up" : "chevron.down")
+                            .font(paneTinyFont)
+                    }
+                    
+                    Text(column.title)
+                        .font(paneSmallFont)
+                        .fontWeight(.medium)
+                        .lineLimit(1)
+                } else {
+                    Text(column.title)
+                        .font(paneSmallFont)
+                        .fontWeight(.medium)
+                        .lineLimit(1)
+                    
+                    if sortOrder == sortOrder(for: column) {
+                        Image(systemName: sortDirection == .ascending ? "chevron.up" : "chevron.down")
+                            .font(paneTinyFont)
+                    }
+                    
+                    Spacer(minLength: 0)
                 }
             }
-            .padding(.horizontal, 4)
+            .frame(maxWidth: .infinity, alignment: isTrailing ? .trailing : .leading)
+            .padding(.leading, 4)
+            .padding(.trailing, isTrailing ? 0 : 4)
         }
         .buttonStyle(.borderless)
         .foregroundColor(.primary)
@@ -4009,7 +4039,7 @@ struct FileRowView: View {
         HStack(spacing: 0) {
             ForEach(visibleColumns, id: \.self) { column in
                 columnValueView(for: column)
-                    .frame(width: width(for: column), alignment: .leading)
+                    .frame(width: width(for: column), alignment: columnValueAlignment(for: column))
             }
 
             Spacer(minLength: 0)
@@ -4090,6 +4120,15 @@ struct FileRowView: View {
         }
         let defaultWidth = FilePaneView.FileColumn.defaultWidths[column] ?? 120
         return max(columnWidths[column] ?? defaultWidth, column.minWidth)
+    }
+    
+    private func columnValueAlignment(for column: FilePaneView.FileColumn) -> Alignment {
+        switch column {
+        case .size, .modified:
+            return .trailing
+        default:
+            return .leading
+        }
     }
 
     @ViewBuilder
