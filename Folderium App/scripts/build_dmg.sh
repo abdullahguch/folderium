@@ -10,15 +10,28 @@ APP_NAME="Folderium"
 APP_BUNDLE_ID="com.folderium.app"
 VERSION="1.0.0"
 BUILD_DIR="build"
+ARCHIVE_APP="$BUILD_DIR/Folderium.xcarchive/Products/Applications/${APP_NAME}.app"
 DMG_NAME="${APP_NAME}-${VERSION}.dmg"
 DMG_TEMP_DIR="dmg_temp"
-DMG_BACKGROUND_IMG="dmg_background.png"
 
 # Colors for output
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
+
+# Prevent cp from copying Finder/iCloud extended attributes into the DMG.
+export COPYFILE_DISABLE=1
+
+resolve_sign_identity() {
+    if [ -n "${CODESIGN_IDENTITY:-}" ]; then
+        echo "$CODESIGN_IDENTITY"
+        return
+    fi
+
+    security find-identity -v -p codesigning 2>/dev/null \
+        | awk -F'"' '/Developer ID Application/ { print $2; exit }'
+}
 
 echo -e "${GREEN}🚀 Building Folderium DMG...${NC}"
 
@@ -28,55 +41,65 @@ rm -rf "$BUILD_DIR"
 rm -rf "$DMG_TEMP_DIR"
 rm -f "$DMG_NAME"
 
-# Create build directory
+# Strip extended attributes from sources (avoids codesign "detritus" failures on iCloud/Desktop paths)
+echo -e "${YELLOW}🧽 Stripping extended attributes from sources...${NC}"
+xattr -cr Folderium 2>/dev/null || true
+
 mkdir -p "$BUILD_DIR"
 mkdir -p "$DMG_TEMP_DIR"
 
-# Build the app
+# Archive without signing; signing happens after xattr cleanup on the built .app
 echo -e "${YELLOW}🔨 Building Xcode project...${NC}"
 /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -project Folderium.xcodeproj \
     -scheme Folderium \
     -configuration Release \
     -derivedDataPath "$BUILD_DIR" \
     -archivePath "$BUILD_DIR/Folderium.xcarchive" \
+    CODE_SIGNING_ALLOWED=NO \
     archive
 
-# Copy app to temp directory
 echo -e "${YELLOW}📦 Preparing app bundle...${NC}"
-cp -R "$BUILD_DIR/Folderium.xcarchive/Products/Applications/Folderium.app" "$DMG_TEMP_DIR/"
+xattr -cr "$ARCHIVE_APP"
 
-# Create Applications symlink
+SIGN_IDENTITY="$(resolve_sign_identity)"
+if [ -n "$SIGN_IDENTITY" ]; then
+    echo -e "${YELLOW}🔐 Signing app bundle (${SIGN_IDENTITY})...${NC}"
+    codesign --force --deep --sign "$SIGN_IDENTITY" \
+        --entitlements Folderium/Folderium.entitlements \
+        "$ARCHIVE_APP" \
+        || echo -e "${RED}⚠️  App signing failed; continuing with unsigned build${NC}"
+else
+    echo -e "${YELLOW}ℹ️  No signing identity found; DMG will contain an unsigned app${NC}"
+    echo -e "${YELLOW}   Set CODESIGN_IDENTITY to sign for distribution${NC}"
+fi
+
+cp -R "$ARCHIVE_APP" "$DMG_TEMP_DIR/"
 ln -s /Applications "$DMG_TEMP_DIR/Applications"
 
-# Create DMG
 echo -e "${YELLOW}💿 Creating DMG...${NC}"
 hdiutil create -volname "$APP_NAME" \
     -srcfolder "$DMG_TEMP_DIR" \
     -ov -format UDZO \
     "$DMG_NAME"
 
-# Clean up
 echo -e "${YELLOW}🧹 Cleaning up...${NC}"
 rm -rf "$DMG_TEMP_DIR"
 
-# Sign the DMG (optional, requires Developer ID)
-if command -v codesign &> /dev/null; then
+if [ -n "$SIGN_IDENTITY" ]; then
     echo -e "${YELLOW}🔐 Signing DMG...${NC}"
-    codesign --force --sign "Developer ID Application: Your Name" "$DMG_NAME" || echo -e "${RED}⚠️  DMG signing failed (this is optional)${NC}"
+    codesign --force --sign "$SIGN_IDENTITY" "$DMG_NAME" \
+        || echo -e "${RED}⚠️  DMG signing failed (optional)${NC}"
 fi
 
-# Verify the DMG
 echo -e "${YELLOW}✅ Verifying DMG...${NC}"
 hdiutil verify "$DMG_NAME"
 
 echo -e "${GREEN}🎉 DMG created successfully: $DMG_NAME${NC}"
 echo -e "${GREEN}📊 DMG size: $(du -h "$DMG_NAME" | cut -f1)${NC}"
 
-# Keep website download link in sync
 WEBSITE_DMG_LINK="../Folderium Website/$DMG_NAME"
 rm -f "$WEBSITE_DMG_LINK"
 ln -sf "../Folderium App/$DMG_NAME" "$WEBSITE_DMG_LINK"
 echo -e "${GREEN}🔗 Website download link updated: $WEBSITE_DMG_LINK${NC}"
 
-# Open the DMG in Finder
 open -R "$DMG_NAME"
