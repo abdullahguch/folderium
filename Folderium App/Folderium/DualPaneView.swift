@@ -4412,6 +4412,16 @@ enum SandboxAccessManager {
         let root = bookmarkedURL.standardizedFileURL.path
         return target == root || target.hasPrefix(root + "/")
     }
+
+    private static func fallbackPromptDirectory() -> URL {
+        FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory())
+    }
+
+    private static func isVolumeRoot(_ url: URL) -> Bool {
+        let standardized = url.standardizedFileURL.path
+        return standardized == "/" || standardized == "/System/Volumes/Data"
+    }
     
     @MainActor
     private static func requestUserAccess(to suggestedURL: URL, for pane: PaneBookmarkKey) -> URL? {
@@ -4420,11 +4430,23 @@ enum SandboxAccessManager {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = false
-        panel.prompt = "Grant Access"
-        panel.directoryURL = suggestedURL
-        panel.message = "Grant Folderium access to \"\(suggestedURL.lastPathComponent.isEmpty ? suggestedURL.path : suggestedURL.lastPathComponent)\"."
+        panel.prompt = "Open Folder"
+
+        let promptDirectory = isVolumeRoot(suggestedURL) ? fallbackPromptDirectory() : suggestedURL
+        panel.directoryURL = promptDirectory
+        panel.message = "Choose a folder to open in Folderium."
         
         guard panel.runModal() == .OK, let selectedURL = panel.url else {
+            return nil
+        }
+
+        guard !isVolumeRoot(selectedURL) else {
+            let alert = NSAlert()
+            alert.messageText = "Choose a Specific Folder"
+            alert.informativeText = "Please choose a specific folder in your Home directory instead of the whole disk."
+            alert.addButton(withTitle: "OK")
+            alert.alertStyle = .warning
+            alert.runModal()
             return nil
         }
         
