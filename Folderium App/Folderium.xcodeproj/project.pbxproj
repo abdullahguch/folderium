@@ -16,6 +16,8 @@
 		A1234567890123456789014A /* ArchiveManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1234567890123456789014B /* ArchiveManager.swift */; };
 		A1234567890123456789014C /* SearchManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1234567890123456789014D /* SearchManager.swift */; };
 		A1234567890123456789014E /* TerminalManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1234567890123456789014F /* TerminalManager.swift */; };
+		A1234567890123456789015C /* RemoteConnectionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1234567890123456789015D /* RemoteConnectionManager.swift */; };
+		A1234567890123456789015E /* RemoteBrowserViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1234567890123456789015F /* RemoteBrowserViews.swift */; };
 		A1234567890123456789015A /* libarchive.dylib in Frameworks */ = {isa = PBXBuildFile; fileRef = A1234567890123456789015B /* libarchive.dylib */; };
 /* End PBXBuildFile section */
 
@@ -29,6 +31,8 @@
 		A1234567890123456789014B /* ArchiveManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveManager.swift; sourceTree = "<group>"; };
 		A1234567890123456789014D /* SearchManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchManager.swift; sourceTree = "<group>"; };
 		A1234567890123456789014F /* TerminalManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalManager.swift; sourceTree = "<group>"; };
+		A1234567890123456789015D /* RemoteConnectionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteConnectionManager.swift; sourceTree = "<group>"; };
+		A1234567890123456789015F /* RemoteBrowserViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteBrowserViews.swift; sourceTree = "<group>"; };
 		A1234567890123456789015B /* libarchive.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; path = libarchive.dylib; sourceTree = "<group>"; };
 		A1234567890123456789016A /* Folderium.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Folderium.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1234567890123456789016B /* Folderium.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Folderium.entitlements; sourceTree = "<group>"; };
@@ -61,6 +65,7 @@
 				A1234567890123456789012B /* FolderiumApp.swift */,
 				A1234567890123456789012D /* ContentView.swift */,
 				A1234567890123456789013D /* DualPaneView.swift */,
+				A1234567890123456789015F /* RemoteBrowserViews.swift */,
 				A1234567890123456789017B /* Managers */,
 				A1234567890123456789012F /* Assets.xcassets */,
 				A1234567890123456789016B /* Folderium.entitlements */,
@@ -85,6 +90,7 @@
 				A1234567890123456789014B /* ArchiveManager.swift */,
 				A1234567890123456789014D /* SearchManager.swift */,
 				A1234567890123456789014F /* TerminalManager.swift */,
+				A1234567890123456789015D /* RemoteConnectionManager.swift */,
 				A1234567890123456789015B /* libarchive.dylib */,
 			);
 			path = Managers;
@@ -170,10 +176,12 @@
 			files = (
 				A1234567890123456789012C /* ContentView.swift in Sources */,
 				A1234567890123456789013C /* DualPaneView.swift in Sources */,
+				A1234567890123456789015E /* RemoteBrowserViews.swift in Sources */,
 				A1234567890123456789013E /* FileManager.swift in Sources */,
 				A1234567890123456789014A /* ArchiveManager.swift in Sources */,
 				A1234567890123456789014C /* SearchManager.swift in Sources */,
 				A1234567890123456789014E /* TerminalManager.swift in Sources */,
+				A1234567890123456789015C /* RemoteConnectionManager.swift in Sources */,
 				A1234567890123456789012A /* FolderiumApp.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -319,7 +327,7 @@
 				DEVELOPMENT_ASSET_PATHS = "\"Folderium/Preview Content\"";
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_INCOMING_NETWORK_CONNECTIONS = NO;
-				ENABLE_OUTGOING_NETWORK_CONNECTIONS = NO;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = NO;
 				ENABLE_RESOURCE_ACCESS_BLUETOOTH = NO;
@@ -360,7 +368,7 @@
 				DEVELOPMENT_ASSET_PATHS = "\"Folderium/Preview Content\"";
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_INCOMING_NETWORK_CONNECTIONS = NO;
-				ENABLE_OUTGOING_NETWORK_CONNECTIONS = NO;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = NO;
 				ENABLE_RESOURCE_ACCESS_BLUETOOTH = NO;

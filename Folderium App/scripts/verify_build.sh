@@ -41,10 +41,12 @@ required_files=(
     "Folderium/FolderiumApp.swift"
     "Folderium/ContentView.swift"
     "Folderium/DualPaneView.swift"
+    "Folderium/RemoteBrowserViews.swift"
     "Folderium/Managers/FileManager.swift"
     "Folderium/Managers/ArchiveManager.swift"
     "Folderium/Managers/SearchManager.swift"
     "Folderium/Managers/TerminalManager.swift"
+    "Folderium/Managers/RemoteConnectionManager.swift"
     "Folderium/Info.plist"
     "Folderium/Folderium.entitlements"
 )
@@ -65,10 +67,12 @@ swift_files=(
     "Folderium/FolderiumApp.swift"
     "Folderium/ContentView.swift"
     "Folderium/DualPaneView.swift"
+    "Folderium/RemoteBrowserViews.swift"
     "Folderium/Managers/FileManager.swift"
     "Folderium/Managers/ArchiveManager.swift"
     "Folderium/Managers/SearchManager.swift"
     "Folderium/Managers/TerminalManager.swift"
+    "Folderium/Managers/RemoteConnectionManager.swift"
 )
 
 for file in "${swift_files[@]}"; do

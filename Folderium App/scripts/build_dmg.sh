@@ -56,6 +56,7 @@ echo -e "${YELLOW}🔨 Building Xcode project...${NC}"
     -derivedDataPath "$BUILD_DIR" \
     -archivePath "$BUILD_DIR/Folderium.xcarchive" \
     CODE_SIGNING_ALLOWED=NO \
+    OTHER_SWIFT_FLAGS="-disable-sandbox" \
     archive
 
 echo -e "${YELLOW}📦 Preparing app bundle...${NC}"
@@ -67,10 +68,12 @@ if [ -n "$SIGN_IDENTITY" ]; then
     codesign --force --deep --sign "$SIGN_IDENTITY" \
         --entitlements Folderium/Folderium.entitlements \
         "$ARCHIVE_APP" \
-        || echo -e "${RED}⚠️  App signing failed; continuing with unsigned build${NC}"
+        || echo -e "${RED}⚠️  App signing failed; continuing with ad-hoc signed build${NC}"
 else
-    echo -e "${YELLOW}ℹ️  No signing identity found; DMG will contain an unsigned app${NC}"
-    echo -e "${YELLOW}   Set CODESIGN_IDENTITY to sign for distribution${NC}"
+    echo -e "${YELLOW}🔐 Ad-hoc signing app bundle with Folderium.entitlements (App Sandbox)...${NC}"
+    codesign --force --deep --sign - \
+        --entitlements Folderium/Folderium.entitlements \
+        "$ARCHIVE_APP"
 fi
 
 cp -R "$ARCHIVE_APP" "$DMG_TEMP_DIR/"

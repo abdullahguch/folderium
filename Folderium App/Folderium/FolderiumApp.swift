@@ -264,6 +264,16 @@ enum ShortcutParser {
 @main
 struct FolderiumApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+
+    init() {
+        if ProcessInfo.processInfo.environment["FOLDERIUM_ASKPASS_MODE"] == "1" {
+            let password = ProcessInfo.processInfo.environment["FOLDERIUM_SFTP_PASSWORD"] ?? ""
+            if let data = (password + "\n").data(using: .utf8) {
+                FileHandle.standardOutput.write(data)
+            }
+            Foundation.exit(0)
+        }
+    }
     
     var body: some Scene {
         WindowGroup("Folderium") {

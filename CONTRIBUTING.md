@@ -23,7 +23,7 @@ Thanks for contributing to Folderium. This guide explains how to propose changes
 ### Run Locally
 
 ```bash
-git clone https://github.com/yourusername/folderium.git
+git clone https://github.com/abdullahguch/folderium.git
 cd folderium/Folderium\ App
 open Folderium.xcodeproj
 ```
@@ -82,6 +82,7 @@ This repository currently relies primarily on build checks and manual validation
 Before opening a PR, test the areas you touched. Common areas:
 
 - file operations (copy/move/delete/rename/create)
+- remote connections (FTPS/FTP/SFTP, Site Manager, transfers)
 - archive operations (create/extract/list where applicable)
 - search behavior (local/regex/content/Spotlight)
 - terminal integration

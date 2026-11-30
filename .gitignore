@@ -121,6 +121,5 @@ Temporary Items
 *.log
 *.tmp
 
-# DMG build artifacts (website keeps a symlink for downloads)
+# DMG build artifacts
 *.dmg
-!Folderium Website/*.dmg
