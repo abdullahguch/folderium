@@ -196,6 +196,81 @@ struct TransferQueueItem: Identifiable {
     let createdAt: Date = Date()
 }
 
+enum RemoteTransferConflictAction: String, CaseIterable, Identifiable {
+    case overwrite = "Overwrite"
+    case overwriteIfSourceNewer = "Overwrite if source newer"
+    case overwriteIfDifferentSize = "Overwrite if different size"
+    case overwriteIfDifferentSizeOrSourceNewer = "Overwrite if different size or source newer"
+    case rename = "Rename"
+    case skip = "Skip"
+
+    var id: String { rawValue }
+}
+
+struct RemoteTransferConflictResolution {
+    let action: RemoteTransferConflictAction?
+    let renamedFileName: String?
+    let alwaysUseThisAction: Bool
+    let applyToCurrentQueueOnly: Bool
+    let applyOnlyToDirection: Bool
+
+    static let cancelled = RemoteTransferConflictResolution(
+        action: nil,
+        renamedFileName: nil,
+        alwaysUseThisAction: false,
+        applyToCurrentQueueOnly: false,
+        applyOnlyToDirection: true
+    )
+}
+
+@MainActor
+final class RemoteTransferConflictPrompt: Identifiable {
+    let id = UUID()
+    let direction: TransferDirection
+    let sourcePath: String
+    let sourceFileName: String
+    let sourceIcon: NSImage
+    let sourceSize: Int64
+    let sourceModifiedDate: Date?
+    let targetPath: String
+    let targetIcon: NSImage
+    let targetSize: Int64
+    let targetModifiedDate: Date?
+
+    private var continuation: CheckedContinuation<RemoteTransferConflictResolution, Never>?
+
+    init(
+        direction: TransferDirection,
+        sourcePath: String,
+        sourceFileName: String,
+        sourceIcon: NSImage,
+        sourceSize: Int64,
+        sourceModifiedDate: Date?,
+        targetPath: String,
+        targetIcon: NSImage,
+        targetSize: Int64,
+        targetModifiedDate: Date?,
+        continuation: CheckedContinuation<RemoteTransferConflictResolution, Never>
+    ) {
+        self.direction = direction
+        self.sourcePath = sourcePath
+        self.sourceFileName = sourceFileName
+        self.sourceIcon = sourceIcon
+        self.sourceSize = sourceSize
+        self.sourceModifiedDate = sourceModifiedDate
+        self.targetPath = targetPath
+        self.targetIcon = targetIcon
+        self.targetSize = targetSize
+        self.targetModifiedDate = targetModifiedDate
+        self.continuation = continuation
+    }
+
+    func resolve(with resolution: RemoteTransferConflictResolution) {
+        continuation?.resume(returning: resolution)
+        continuation = nil
+    }
+}
+
 // MARK: - Keychain Password Store
 
 enum RemoteKeychainStore {
@@ -288,10 +363,13 @@ final class RemoteConnectionManager: ObservableObject {
     @Published var transferQueue: [TransferQueueItem] = []
     @Published var isLogConsoleVisible: Bool = false
     @Published var isTransferQueueVisible: Bool = false
+    @Published var pendingTransferConflict: RemoteTransferConflictPrompt?
 
     // Ephemeral runtime passwords (for Quickconnect or unsaved sessions)
     private var sessionPasswords: [UUID: String] = [:]
     private var activeSites: [UUID: RemoteSiteProfile] = [:]
+    private var sessionUploadConflictAction: RemoteTransferConflictAction?
+    private var sessionDownloadConflictAction: RemoteTransferConflictAction?
 
     private init() {
         loadSavedSites()
@@ -734,13 +812,159 @@ final class RemoteConnectionManager: ObservableObject {
         localDestinationFolder: URL,
         onCompletion: (@MainActor () -> Void)? = nil
     ) {
-        let destinationURL = localDestinationFolder.appendingPathComponent(remoteItem.name)
-        var queueItem = TransferQueueItem(
+        enqueueDownloads(
+            site: site,
+            remoteItems: [remoteItem],
+            localDestinationFolder: localDestinationFolder,
+            onCompletion: onCompletion
+        )
+    }
+
+    func enqueueDownloads(
+        site: RemoteSiteProfile,
+        remoteItems: [RemoteFileItem],
+        localDestinationFolder: URL,
+        onCompletion: (@MainActor () -> Void)? = nil
+    ) {
+        guard !remoteItems.isEmpty else { return }
+
+        Task {
+            var queueDefaultAction: RemoteTransferConflictAction? = nil
+            var didCancel = false
+            var downloadedAny = false
+
+            for remoteItem in remoteItems {
+                if didCancel { break }
+                let result = await processDownloadItem(
+                    site: site,
+                    remoteItem: remoteItem,
+                    localDestinationFolder: localDestinationFolder,
+                    queueDefaultAction: &queueDefaultAction,
+                    didCancel: &didCancel
+                )
+                if result {
+                    downloadedAny = true
+                }
+            }
+
+            if downloadedAny {
+                onCompletion?()
+            }
+        }
+    }
+
+    private func processDownloadItem(
+        site: RemoteSiteProfile,
+        remoteItem: RemoteFileItem,
+        localDestinationFolder: URL,
+        queueDefaultAction: inout RemoteTransferConflictAction?,
+        didCancel: inout Bool
+    ) async -> Bool {
+        var targetFileName = remoteItem.name
+        var destinationURL = localDestinationFolder.appendingPathComponent(targetFileName)
+
+        if remoteItem.isDirectory {
+            do {
+                try FileManager.default.createDirectory(at: destinationURL, withIntermediateDirectories: true)
+                let children = try await listDirectory(site: site, path: remoteItem.fullPath, showHidden: true)
+                var downloadedAny = false
+                for child in children {
+                    if didCancel { break }
+                    let childDownloaded = await processDownloadItem(
+                        site: site,
+                        remoteItem: child,
+                        localDestinationFolder: destinationURL,
+                        queueDefaultAction: &queueDefaultAction,
+                        didCancel: &didCancel
+                    )
+                    if childDownloaded {
+                        downloadedAny = true
+                    }
+                }
+                return downloadedAny
+            } catch {
+                appendLog(host: site.host, kind: .error, message: "Download failed (\(remoteItem.name)): \(error.localizedDescription)")
+                return false
+            }
+        }
+
+        if FileManager.default.fileExists(atPath: destinationURL.path) {
+            let localValues = try? destinationURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let targetSize = localValues?.fileSize.map(Int64.init) ?? 0
+            let targetDate = localValues?.contentModificationDate
+
+            let chosenAction: RemoteTransferConflictAction
+            var renamedName: String? = nil
+
+            if let presetAction = queueDefaultAction ?? sessionDownloadConflictAction {
+                chosenAction = presetAction
+            } else {
+                let sourceExt = (remoteItem.fullPath as NSString).pathExtension
+                let resolution = await promptTransferConflict(
+                    direction: .download,
+                    sourcePath: remoteItem.fullPath,
+                    sourceFileName: remoteItem.name,
+                    sourceIcon: NSWorkspace.shared.icon(forFileType: sourceExt),
+                    sourceSize: max(remoteItem.size, 0),
+                    sourceModifiedDate: remoteItem.modificationDate,
+                    targetPath: destinationURL.path,
+                    targetIcon: NSWorkspace.shared.icon(forFile: destinationURL.path),
+                    targetSize: targetSize,
+                    targetModifiedDate: targetDate
+                )
+
+                guard let action = resolution.action else {
+                    didCancel = true
+                    appendLog(host: site.host, kind: .status, message: "Download cancelled at \(targetFileName)")
+                    return false
+                }
+
+                chosenAction = action
+                renamedName = resolution.renamedFileName
+
+                if resolution.alwaysUseThisAction, chosenAction != .rename {
+                    if resolution.applyToCurrentQueueOnly {
+                        queueDefaultAction = action
+                    } else if resolution.applyOnlyToDirection {
+                        sessionDownloadConflictAction = action
+                    } else {
+                        sessionDownloadConflictAction = action
+                        sessionUploadConflictAction = action
+                    }
+                }
+            }
+
+            switch chosenAction {
+            case .skip:
+                appendLog(host: site.host, kind: .status, message: "Skipped existing file: \(targetFileName)")
+                return false
+            case .overwrite:
+                break
+            case .overwriteIfSourceNewer, .overwriteIfDifferentSize, .overwriteIfDifferentSizeOrSourceNewer:
+                if !Self.shouldOverwrite(
+                    action: chosenAction,
+                    sourceSize: max(remoteItem.size, 0),
+                    sourceDate: remoteItem.modificationDate,
+                    targetSize: targetSize,
+                    targetDate: targetDate
+                ) {
+                    appendLog(host: site.host, kind: .status, message: "Skipped (\(chosenAction.rawValue)): \(targetFileName)")
+                    return false
+                }
+            case .rename:
+                let candidate = (renamedName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let fallback = Self.uniqueLocalFileName(for: targetFileName, in: localDestinationFolder)
+                targetFileName = candidate.isEmpty ? fallback : candidate
+                destinationURL = localDestinationFolder.appendingPathComponent(targetFileName)
+            }
+        }
+
+        let queueItem = TransferQueueItem(
             site: site,
             direction: .download,
             localURL: destinationURL,
             remotePath: remoteItem.fullPath,
-            fileName: remoteItem.name,
+            fileName: targetFileName,
             totalBytes: max(remoteItem.size, 0),
             status: .inProgress
         )
@@ -750,25 +974,15 @@ final class RemoteConnectionManager: ObservableObject {
 
         appendLog(host: site.host, kind: .command, message: "RETR \(remoteItem.fullPath) -> \(destinationURL.path)")
 
-        Task {
-            do {
-                if remoteItem.isDirectory {
-                    try FileManager.default.createDirectory(at: destinationURL, withIntermediateDirectories: true)
-                    let children = try await listDirectory(site: site, path: remoteItem.fullPath, showHidden: true)
-                    for child in children {
-                        enqueueDownload(site: site, remoteItem: child, localDestinationFolder: destinationURL, onCompletion: nil)
-                    }
-                } else {
-                    try await performDownloadFile(site: site, remotePath: remoteItem.fullPath, localDestinationURL: destinationURL)
-                }
-
-                updateTransferStatus(id: itemID, status: .completed, progress: 1.0, error: nil)
-                appendLog(host: site.host, kind: .response, message: "Download complete: \(remoteItem.name)")
-                onCompletion?()
-            } catch {
-                updateTransferStatus(id: itemID, status: .failed, progress: 0, error: error.localizedDescription)
-                appendLog(host: site.host, kind: .error, message: "Download failed (\(remoteItem.name)): \(error.localizedDescription)")
-            }
+        do {
+            try await performDownloadFile(site: site, remotePath: remoteItem.fullPath, localDestinationURL: destinationURL)
+            updateTransferStatus(id: itemID, status: .completed, progress: 1.0, error: nil)
+            appendLog(host: site.host, kind: .response, message: "Download complete: \(targetFileName)")
+            return true
+        } catch {
+            updateTransferStatus(id: itemID, status: .failed, progress: 0, error: error.localizedDescription)
+            appendLog(host: site.host, kind: .error, message: "Download failed (\(targetFileName)): \(error.localizedDescription)")
+            return false
         }
     }
 
@@ -778,16 +992,188 @@ final class RemoteConnectionManager: ObservableObject {
         remoteDestinationDir: String,
         onCompletion: (@MainActor () -> Void)? = nil
     ) {
-        let remoteTarget = Self.joinRemotePath(remoteDestinationDir, child: localURL.lastPathComponent)
-        let fileSize = (try? localURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
-        let isDir = (try? localURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+        enqueueUploads(
+            site: site,
+            localURLs: [localURL],
+            remoteDestinationDir: remoteDestinationDir,
+            knownRemoteItems: nil,
+            onCompletion: onCompletion
+        )
+    }
 
+    func enqueueUploads(
+        site: RemoteSiteProfile,
+        localURLs: [URL],
+        remoteDestinationDir: String,
+        knownRemoteItems: [RemoteFileItem]? = nil,
+        onCompletion: (@MainActor () -> Void)? = nil
+    ) {
+        guard !localURLs.isEmpty else { return }
+
+        Task {
+            var directoryCache: [String: [RemoteFileItem]] = [:]
+            let normalizedRootDir = Self.normalizeRemotePath(remoteDestinationDir, isDirectory: true)
+            if let knownRemoteItems {
+                directoryCache[normalizedRootDir] = knownRemoteItems
+            }
+
+            var queueDefaultAction: RemoteTransferConflictAction? = nil
+            var didCancel = false
+            var uploadedAny = false
+
+            for localURL in localURLs {
+                if didCancel { break }
+                let result = await processUploadItem(
+                    site: site,
+                    localURL: localURL,
+                    remoteDestinationDir: normalizedRootDir,
+                    directoryCache: &directoryCache,
+                    queueDefaultAction: &queueDefaultAction,
+                    didCancel: &didCancel
+                )
+                if result {
+                    uploadedAny = true
+                }
+            }
+
+            if uploadedAny {
+                onCompletion?()
+            }
+        }
+    }
+
+    private func processUploadItem(
+        site: RemoteSiteProfile,
+        localURL: URL,
+        remoteDestinationDir: String,
+        directoryCache: inout [String: [RemoteFileItem]],
+        queueDefaultAction: inout RemoteTransferConflictAction?,
+        didCancel: inout Bool
+    ) async -> Bool {
+        let resourceValues = try? localURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isDirectoryKey])
+        let isDir = resourceValues?.isDirectory ?? false
+        let fileSize = resourceValues?.fileSize.map(Int64.init) ?? 0
+        let sourceModifiedDate = resourceValues?.contentModificationDate
+
+        if isDir {
+            let remoteDirPath = Self.joinRemotePath(remoteDestinationDir, child: localURL.lastPathComponent)
+            try? await createDirectory(site: site, parentPath: remoteDestinationDir, folderName: localURL.lastPathComponent)
+            let children = (try? FileManager.default.contentsOfDirectory(at: localURL, includingPropertiesForKeys: nil)) ?? []
+            var uploadedAny = false
+            for child in children {
+                if didCancel { break }
+                let childUploaded = await processUploadItem(
+                    site: site,
+                    localURL: child,
+                    remoteDestinationDir: remoteDirPath,
+                    directoryCache: &directoryCache,
+                    queueDefaultAction: &queueDefaultAction,
+                    didCancel: &didCancel
+                )
+                if childUploaded {
+                    uploadedAny = true
+                }
+            }
+            return uploadedAny
+        }
+
+        let normalizedDir = Self.normalizeRemotePath(remoteDestinationDir, isDirectory: true)
+        if directoryCache[normalizedDir] == nil {
+            directoryCache[normalizedDir] = (try? await listDirectory(site: site, path: normalizedDir, showHidden: true)) ?? []
+        }
+
+        var targetFileName = localURL.lastPathComponent
+        var remoteTarget = Self.joinRemotePath(normalizedDir, child: targetFileName)
+
+        if let existing = directoryCache[normalizedDir]?.first(where: { !$0.isDirectory && $0.name == targetFileName }) {
+            let chosenAction: RemoteTransferConflictAction
+            var renamedName: String? = nil
+
+            if let presetAction = queueDefaultAction ?? sessionUploadConflictAction {
+                chosenAction = presetAction
+            } else {
+                let targetExt = (remoteTarget as NSString).pathExtension
+                let resolution = await promptTransferConflict(
+                    direction: .upload,
+                    sourcePath: localURL.path,
+                    sourceFileName: localURL.lastPathComponent,
+                    sourceIcon: NSWorkspace.shared.icon(forFile: localURL.path),
+                    sourceSize: fileSize,
+                    sourceModifiedDate: sourceModifiedDate,
+                    targetPath: remoteTarget,
+                    targetIcon: NSWorkspace.shared.icon(forFileType: targetExt),
+                    targetSize: existing.size,
+                    targetModifiedDate: existing.modificationDate
+                )
+
+                guard let action = resolution.action else {
+                    didCancel = true
+                    appendLog(host: site.host, kind: .status, message: "Upload cancelled at \(targetFileName)")
+                    return false
+                }
+
+                chosenAction = action
+                renamedName = resolution.renamedFileName
+
+                if resolution.alwaysUseThisAction, chosenAction != .rename {
+                    if resolution.applyToCurrentQueueOnly {
+                        queueDefaultAction = action
+                    } else if resolution.applyOnlyToDirection {
+                        sessionUploadConflictAction = action
+                    } else {
+                        sessionUploadConflictAction = action
+                        sessionDownloadConflictAction = action
+                    }
+                }
+            }
+
+            switch chosenAction {
+            case .skip:
+                appendLog(host: site.host, kind: .status, message: "Skipped existing file: \(targetFileName)")
+                return false
+            case .overwrite:
+                break
+            case .overwriteIfSourceNewer, .overwriteIfDifferentSize, .overwriteIfDifferentSizeOrSourceNewer:
+                if !Self.shouldOverwrite(
+                    action: chosenAction,
+                    sourceSize: fileSize,
+                    sourceDate: sourceModifiedDate,
+                    targetSize: existing.size,
+                    targetDate: existing.modificationDate
+                ) {
+                    appendLog(host: site.host, kind: .status, message: "Skipped (\(chosenAction.rawValue)): \(targetFileName)")
+                    return false
+                }
+            case .rename:
+                let candidate = (renamedName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let fallback = Self.uniqueRemoteFileName(for: targetFileName, existingItems: directoryCache[normalizedDir] ?? [])
+                targetFileName = candidate.isEmpty ? fallback : candidate
+                remoteTarget = Self.joinRemotePath(normalizedDir, child: targetFileName)
+            }
+        }
+
+        return await performSingleFileUpload(
+            site: site,
+            localURL: localURL,
+            remoteFilePath: remoteTarget,
+            fileName: targetFileName,
+            fileSize: fileSize
+        )
+    }
+
+    private func performSingleFileUpload(
+        site: RemoteSiteProfile,
+        localURL: URL,
+        remoteFilePath: String,
+        fileName: String,
+        fileSize: Int64
+    ) async -> Bool {
         let queueItem = TransferQueueItem(
             site: site,
             direction: .upload,
             localURL: localURL,
-            remotePath: remoteTarget,
-            fileName: localURL.lastPathComponent,
+            remotePath: remoteFilePath,
+            fileName: fileName,
             totalBytes: fileSize,
             status: .inProgress
         )
@@ -795,27 +1181,109 @@ final class RemoteConnectionManager: ObservableObject {
         transferQueue.insert(queueItem, at: 0)
         isTransferQueueVisible = true
 
-        appendLog(host: site.host, kind: .command, message: "STOR \(localURL.lastPathComponent) -> \(remoteTarget)")
+        appendLog(host: site.host, kind: .command, message: "STOR \(fileName) -> \(remoteFilePath)")
 
-        Task {
-            do {
-                if isDir {
-                    try? await createDirectory(site: site, parentPath: remoteDestinationDir, folderName: localURL.lastPathComponent)
-                    let children = (try? FileManager.default.contentsOfDirectory(at: localURL, includingPropertiesForKeys: nil)) ?? []
-                    for child in children {
-                        enqueueUpload(site: site, localURL: child, remoteDestinationDir: remoteTarget, onCompletion: nil)
-                    }
-                } else {
-                    try await performUploadFile(site: site, localURL: localURL, remoteFilePath: remoteTarget)
-                }
+        do {
+            try await performUploadFile(site: site, localURL: localURL, remoteFilePath: remoteFilePath)
+            updateTransferStatus(id: itemID, status: .completed, progress: 1.0, error: nil)
+            appendLog(host: site.host, kind: .response, message: "Upload complete: \(fileName)")
+            return true
+        } catch {
+            updateTransferStatus(id: itemID, status: .failed, progress: 0, error: error.localizedDescription)
+            appendLog(host: site.host, kind: .error, message: "Upload failed (\(fileName)): \(error.localizedDescription)")
+            return false
+        }
+    }
 
-                updateTransferStatus(id: itemID, status: .completed, progress: 1.0, error: nil)
-                appendLog(host: site.host, kind: .response, message: "Upload complete: \(localURL.lastPathComponent)")
-                onCompletion?()
-            } catch {
-                updateTransferStatus(id: itemID, status: .failed, progress: 0, error: error.localizedDescription)
-                appendLog(host: site.host, kind: .error, message: "Upload failed (\(localURL.lastPathComponent)): \(error.localizedDescription)")
+    private func promptTransferConflict(
+        direction: TransferDirection,
+        sourcePath: String,
+        sourceFileName: String,
+        sourceIcon: NSImage,
+        sourceSize: Int64,
+        sourceModifiedDate: Date?,
+        targetPath: String,
+        targetIcon: NSImage,
+        targetSize: Int64,
+        targetModifiedDate: Date?
+    ) async -> RemoteTransferConflictResolution {
+        while pendingTransferConflict != nil {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return await withCheckedContinuation { continuation in
+            let prompt = RemoteTransferConflictPrompt(
+                direction: direction,
+                sourcePath: sourcePath,
+                sourceFileName: sourceFileName,
+                sourceIcon: sourceIcon,
+                sourceSize: sourceSize,
+                sourceModifiedDate: sourceModifiedDate,
+                targetPath: targetPath,
+                targetIcon: targetIcon,
+                targetSize: targetSize,
+                targetModifiedDate: targetModifiedDate,
+                continuation: continuation
+            )
+            pendingTransferConflict = prompt
+        }
+    }
+
+    private static func shouldOverwrite(
+        action: RemoteTransferConflictAction,
+        sourceSize: Int64,
+        sourceDate: Date?,
+        targetSize: Int64,
+        targetDate: Date?
+    ) -> Bool {
+        let isSourceNewer: Bool = {
+            guard let sourceDate else { return false }
+            guard let targetDate else { return true }
+            return sourceDate.timeIntervalSince(targetDate) > 1.0
+        }()
+
+        switch action {
+        case .overwrite:
+            return true
+        case .overwriteIfSourceNewer:
+            return isSourceNewer
+        case .overwriteIfDifferentSize:
+            return sourceSize != targetSize
+        case .overwriteIfDifferentSizeOrSourceNewer:
+            return sourceSize != targetSize || isSourceNewer
+        case .rename, .skip:
+            return false
+        }
+    }
+
+    private static func uniqueLocalFileName(for fileName: String, in directory: URL) -> String {
+        let nsName = fileName as NSString
+        let ext = nsName.pathExtension
+        let stem = ext.isEmpty ? fileName : nsName.deletingPathExtension
+        var counter = 1
+        while true {
+            let candidate = ext.isEmpty ? "\(stem) (\(counter))" : "\(stem) (\(counter)).\(ext)"
+            if !FileManager.default.fileExists(atPath: directory.appendingPathComponent(candidate).path) {
+                return candidate
             }
+            counter += 1
+        }
+    }
+
+    private static func uniqueRemoteFileName(for fileName: String, existingItems: [RemoteFileItem]) -> String {
+        let existingNames = Set(existingItems.map(\.name))
+        if !existingNames.contains(fileName) {
+            return fileName
+        }
+        let nsName = fileName as NSString
+        let ext = nsName.pathExtension
+        let stem = ext.isEmpty ? fileName : nsName.deletingPathExtension
+        var counter = 1
+        while true {
+            let candidate = ext.isEmpty ? "\(stem) (\(counter))" : "\(stem) (\(counter)).\(ext)"
+            if !existingNames.contains(candidate) {
+                return candidate
+            }
+            counter += 1
         }
     }
 

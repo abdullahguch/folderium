@@ -571,6 +571,9 @@ struct DualPaneView: View {
                 connectRemoteSite(site, password: password, in: pane)
             }
         }
+        .sheet(item: $remoteManager.pendingTransferConflict) { prompt in
+            RemoteTransferConflictSheetView(prompt: prompt)
+        }
         .alert(deleteIntent == .trash ? "Move to Trash" : "Delete Files", isPresented: $showDeleteConfirmation) {
             Button("Cancel", role: .cancel) { }
             Button(deleteIntent == .trash ? "Move to Trash" : "Delete", role: .destructive) {
@@ -3706,14 +3709,12 @@ struct FilePaneView: View {
                                 if !remoteItems.isEmpty {
                                     await MainActor.run {
                                         if let site = RemoteConnectionManager.shared.site(for: siteID) {
-                                            for remoteItem in remoteItems {
-                                                RemoteConnectionManager.shared.enqueueDownload(
-                                                    site: site,
-                                                    remoteItem: remoteItem,
-                                                    localDestinationFolder: destinationURL
-                                                ) {
-                                                    loadFiles(showSpinner: false)
-                                                }
+                                            RemoteConnectionManager.shared.enqueueDownloads(
+                                                site: site,
+                                                remoteItems: remoteItems,
+                                                localDestinationFolder: destinationURL
+                                            ) {
+                                                loadFiles(showSpinner: false)
                                             }
                                         }
                                     }

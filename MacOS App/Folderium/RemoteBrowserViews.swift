@@ -1319,14 +1319,15 @@ struct RemoteFilePaneView: View {
 
             guard !localURLs.isEmpty else { return }
             await MainActor.run {
-                for localURL in localURLs {
-                    connectionManager.enqueueUpload(
-                        site: site,
-                        localURL: localURL,
-                        remoteDestinationDir: targetRemoteDir
-                    ) {
-                        loadRemoteDirectory()
-                    }
+                let normalizedTarget = RemoteConnectionManager.normalizeRemotePath(targetRemoteDir, isDirectory: true)
+                let normalizedCurrent = RemoteConnectionManager.normalizeRemotePath(remotePath, isDirectory: true)
+                connectionManager.enqueueUploads(
+                    site: site,
+                    localURLs: localURLs,
+                    remoteDestinationDir: targetRemoteDir,
+                    knownRemoteItems: normalizedTarget == normalizedCurrent ? items : nil
+                ) {
+                    loadRemoteDirectory()
                 }
             }
         }
@@ -2086,6 +2087,186 @@ struct RemoteDirectoryTreePanelView: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - FileZilla-Style Transfer Conflict Dialog
+
+struct RemoteTransferConflictSheetView: View {
+    let prompt: RemoteTransferConflictPrompt
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedAction: RemoteTransferConflictAction = .overwrite
+    @State private var renamedFileName: String = ""
+    @State private var alwaysUseThisAction: Bool = false
+    @State private var applyToCurrentQueueOnly: Bool = false
+    @State private var applyOnlyToDirection: Bool = true
+
+    private static let byteFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.groupingSeparator = ","
+        return formatter
+    }()
+
+    private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM/dd/yyyy hh:mm:ss a"
+        return formatter
+    }()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Target file already exists")
+                .font(.headline)
+
+            Text("The target file already exists.\nPlease choose an action.")
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+
+            HStack(alignment: .top, spacing: 20) {
+                // Left column: Source & Target metadata
+                VStack(alignment: .leading, spacing: 16) {
+                    fileInfoSection(
+                        title: "Source file:",
+                        path: prompt.sourcePath,
+                        icon: prompt.sourceIcon,
+                        size: prompt.sourceSize,
+                        modifiedDate: prompt.sourceModifiedDate
+                    )
+
+                    fileInfoSection(
+                        title: "Target file:",
+                        path: prompt.targetPath,
+                        icon: prompt.targetIcon,
+                        size: prompt.targetSize,
+                        modifiedDate: prompt.targetModifiedDate
+                    )
+                }
+                .frame(width: 280, alignment: .leading)
+
+                // Right column: Action radio list & checkboxes
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Action:")
+                        .font(.subheadline.weight(.medium))
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(RemoteTransferConflictAction.allCases) { action in
+                            Button {
+                                selectedAction = action
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: selectedAction == action ? "largecircle.fill.circle" : "circle")
+                                        .foregroundColor(selectedAction == action ? .accentColor : .secondary)
+                                    Text(action.rawValue)
+                                        .foregroundColor(.primary)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if selectedAction == .rename {
+                            TextField("New file name", text: $renamedFileName)
+                                .textFieldStyle(.roundedBorder)
+                                .padding(.leading, 22)
+                                .padding(.top, 2)
+                        }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(NSColor.controlBackgroundColor))
+                    .cornerRadius(8)
+
+                    Toggle("Always use this action", isOn: $alwaysUseThisAction)
+                        .disabled(selectedAction == .rename)
+
+                    Toggle("Apply to current queue only", isOn: $applyToCurrentQueueOnly)
+                        .padding(.leading, 20)
+                        .disabled(!alwaysUseThisAction || selectedAction == .rename)
+
+                    Toggle(prompt.direction == .upload ? "Apply only to uploads" : "Apply only to downloads", isOn: $applyOnlyToDirection)
+                        .padding(.leading, 20)
+                        .disabled(!alwaysUseThisAction || selectedAction == .rename)
+                }
+                .frame(width: 280, alignment: .leading)
+            }
+
+            Divider()
+
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    finish(with: .cancelled)
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button("OK") {
+                    let resolution = RemoteTransferConflictResolution(
+                        action: selectedAction,
+                        renamedFileName: selectedAction == .rename ? renamedFileName : nil,
+                        alwaysUseThisAction: alwaysUseThisAction && selectedAction != .rename,
+                        applyToCurrentQueueOnly: applyToCurrentQueueOnly,
+                        applyOnlyToDirection: applyOnlyToDirection
+                    )
+                    finish(with: resolution)
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(selectedAction == .rename && renamedFileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 620)
+        .onAppear {
+            renamedFileName = prompt.sourceFileName
+        }
+    }
+
+    @ViewBuilder
+    private func fileInfoSection(
+        title: String,
+        path: String,
+        icon: NSImage,
+        size: Int64,
+        modifiedDate: Date?
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.subheadline.weight(.medium))
+
+            Text(path)
+                .font(.caption)
+                .foregroundColor(.primary)
+                .lineLimit(3)
+                .truncationMode(.middle)
+
+            HStack(spacing: 10) {
+                Image(nsImage: icon)
+                    .resizable()
+                    .frame(width: 32, height: 32)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(formattedBytes(size))
+                        .font(.caption)
+                    Text(modifiedDate.map { Self.dateFormatter.string(from: $0) } ?? "Unknown modified date")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+            .padding(.top, 2)
+        }
+    }
+
+    private func formattedBytes(_ bytes: Int64) -> String {
+        let formatted = Self.byteFormatter.string(from: NSNumber(value: bytes)) ?? "\(bytes)"
+        return "\(formatted) B"
+    }
+
+    private func finish(with resolution: RemoteTransferConflictResolution) {
+        RemoteConnectionManager.shared.pendingTransferConflict = nil
+        prompt.resolve(with: resolution)
+        dismiss()
     }
 }
 
