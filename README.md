@@ -6,8 +6,6 @@
 Folderium is an open-source, native macOS dual-pane file manager built with Swift and SwiftUI.
 It focuses on fast local file operations, remote server browsing (FTPS / FTP / SFTP), and zero telemetry.
 
-![Folderium Dark Mode](MacOS%20App/screenshots/screenshot-dark.png)
-
 ## Download
 
 Prebuilt `.dmg` releases are available on the [GitHub Releases](https://github.com/abdullahguch/folderium/releases) page.
