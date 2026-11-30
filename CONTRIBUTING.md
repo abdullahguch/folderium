@@ -24,7 +24,7 @@ Thanks for contributing to Folderium. This guide explains how to propose changes
 
 ```bash
 git clone https://github.com/abdullahguch/folderium.git
-cd folderium/Folderium\ App
+cd folderium/MacOS\ App
 open Folderium.xcodeproj
 ```
 
@@ -33,14 +33,14 @@ Then run with `Cmd + R` in Xcode.
 ### Optional CLI Build
 
 ```bash
-cd "Folderium App"
+cd "MacOS App"
 xcodebuild -project Folderium.xcodeproj -scheme Folderium -configuration Debug build
 ```
 
 ### Project Verification Script
 
 ```bash
-cd "Folderium App"
+cd "MacOS App"
 ./scripts/verify_build.sh
 ```
 
@@ -71,8 +71,8 @@ cd "Folderium App"
 
 ### Project Structure
 
-- UI and interaction flow primarily live under `Folderium App/Folderium/`.
-- Domain logic lives in `Folderium App/Folderium/Managers/`.
+- UI and interaction flow primarily live under `MacOS App/Folderium/`.
+- Domain logic lives in `MacOS App/Folderium/Managers/`.
 - Keep new code in the closest existing module unless a new module is justified.
 
 ## Testing Expectations

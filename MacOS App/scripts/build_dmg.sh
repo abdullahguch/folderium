@@ -12,7 +12,8 @@ VERSION="1.0.0"
 BUILD_DIR="build"
 ARCHIVE_APP="$BUILD_DIR/Folderium.xcarchive/Products/Applications/${APP_NAME}.app"
 DMG_NAME="${APP_NAME}-${VERSION}.dmg"
-DMG_TEMP_DIR="dmg_temp"
+DMG_TEMP_DIR="/tmp/folderium_dmg_temp"
+STAGED_APP="$DMG_TEMP_DIR/${APP_NAME}.app"
 
 # Colors for output
 RED='\033[0;31m'
@@ -60,23 +61,23 @@ echo -e "${YELLOW}🔨 Building Xcode project...${NC}"
     archive
 
 echo -e "${YELLOW}📦 Preparing app bundle...${NC}"
-xattr -cr "$ARCHIVE_APP"
+ditto --norsrc --noextattr "$ARCHIVE_APP" "$STAGED_APP"
+xattr -cr "$STAGED_APP" 2>/dev/null || true
 
 SIGN_IDENTITY="$(resolve_sign_identity)"
 if [ -n "$SIGN_IDENTITY" ]; then
     echo -e "${YELLOW}🔐 Signing app bundle (${SIGN_IDENTITY})...${NC}"
     codesign --force --deep --sign "$SIGN_IDENTITY" \
         --entitlements Folderium/Folderium.entitlements \
-        "$ARCHIVE_APP" \
+        "$STAGED_APP" \
         || echo -e "${RED}⚠️  App signing failed; continuing with ad-hoc signed build${NC}"
 else
     echo -e "${YELLOW}🔐 Ad-hoc signing app bundle with Folderium.entitlements (App Sandbox)...${NC}"
     codesign --force --deep --sign - \
         --entitlements Folderium/Folderium.entitlements \
-        "$ARCHIVE_APP"
+        "$STAGED_APP"
 fi
 
-cp -R "$ARCHIVE_APP" "$DMG_TEMP_DIR/"
 ln -s /Applications "$DMG_TEMP_DIR/Applications"
 
 echo -e "${YELLOW}💿 Creating DMG...${NC}"
@@ -100,9 +101,9 @@ hdiutil verify "$DMG_NAME"
 echo -e "${GREEN}🎉 DMG created successfully: $DMG_NAME${NC}"
 echo -e "${GREEN}📊 DMG size: $(du -h "$DMG_NAME" | cut -f1)${NC}"
 
-WEBSITE_DMG_LINK="../Folderium Website/$DMG_NAME"
+WEBSITE_DMG_LINK="../website/$DMG_NAME"
 rm -f "$WEBSITE_DMG_LINK"
-ln -sf "../Folderium App/$DMG_NAME" "$WEBSITE_DMG_LINK"
+ln -sf "../MacOS App/$DMG_NAME" "$WEBSITE_DMG_LINK"
 echo -e "${GREEN}🔗 Website download link updated: $WEBSITE_DMG_LINK${NC}"
 
 open -R "$DMG_NAME"

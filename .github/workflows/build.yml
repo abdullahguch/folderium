@@ -11,7 +11,7 @@ jobs:
         runs-on: macos-latest
         defaults:
             run:
-                working-directory: Folderium App
+                working-directory: MacOS App
 
         steps:
             - uses: actions/checkout@v4

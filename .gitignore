@@ -125,5 +125,5 @@ Temporary Items
 *.dmg
 
 # Local website files (not tracked in repo)
-Folderium Website/
+website/
 

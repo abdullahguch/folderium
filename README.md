@@ -6,7 +6,7 @@
 Folderium is an open-source, native macOS dual-pane file manager built with Swift and SwiftUI.
 It focuses on fast local file operations, remote server browsing (FTPS / FTP / SFTP), and zero telemetry.
 
-![Folderium Dark Mode](Folderium%20Screenshots/screenshot-dark.png)
+![Folderium Dark Mode](MacOS%20App/screenshots/screenshot-dark.png)
 
 ## Download
 
@@ -16,7 +16,7 @@ Prebuilt `.dmg` releases are available on the [GitHub Releases](https://github.c
 
 - Dual-pane file browsing with independent navigation per pane
 - Explorer-style familiarity mode (toggle in app settings)
-- Quick Access sidebar with favorites, recent folders, mounted drives, and saved remote servers
+- Quick Access sidebar with favorites, recent folders, and mounted drives
 - Remote connections: FTPS (Explicit & Implicit), FTP, and SFTP with Site Manager, FileZilla XML import, transfer queue, and macOS Keychain storage
 - Explorer-like navigation controls per pane (Back, Forward, Up, path bar)
 - Multi-window support (`Cmd + N` creates a new window)
@@ -42,7 +42,7 @@ Prebuilt `.dmg` releases are available on the [GitHub Releases](https://github.c
 
 ```bash
 git clone https://github.com/abdullahguch/folderium.git
-cd folderium/Folderium\ App
+cd folderium/MacOS\ App
 open Folderium.xcodeproj
 ```
 
@@ -51,7 +51,7 @@ Then run in Xcode with `Cmd + R`.
 ## Build From CLI
 
 ```bash
-cd "Folderium App"
+cd "MacOS App"
 xcodebuild -project Folderium.xcodeproj -scheme Folderium -configuration Debug build
 ```
 
@@ -60,14 +60,14 @@ xcodebuild -project Folderium.xcodeproj -scheme Folderium -configuration Debug b
 - Verify project/build health:
 
   ```bash
-  cd "Folderium App"
+  cd "MacOS App"
   ./scripts/verify_build.sh
   ```
 
 - Build distributable DMG:
 
   ```bash
-  cd "Folderium App"
+  cd "MacOS App"
   ./scripts/build_dmg.sh
   ```
 
@@ -75,7 +75,7 @@ xcodebuild -project Folderium.xcodeproj -scheme Folderium -configuration Debug b
 
 ```text
 folderium/
-├── Folderium App/
+├── MacOS App/
 │   ├── Folderium/
 │   │   ├── FolderiumApp.swift
 │   │   ├── ContentView.swift
@@ -89,8 +89,8 @@ folderium/
 │   │       └── TerminalManager.swift
 │   ├── Folderium.xcodeproj
 │   ├── scripts/
+│   ├── screenshots/
 │   └── folderium.svg
-├── Folderium Screenshots/
 ├── .github/workflows/build.yml
 ├── README.md
 └── CONTRIBUTING.md

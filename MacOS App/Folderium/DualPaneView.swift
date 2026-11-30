@@ -813,36 +813,6 @@ struct DualPaneView: View {
                         
                         Divider().padding(.vertical, 6)
                     }
-                    
-                    if !remoteManager.savedSites.isEmpty {
-                        Text("Remote Servers")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.bottom, 4)
-
-                        ForEach(remoteManager.savedSites) { site in
-                            Button {
-                                let pwd = remoteManager.password(for: site)
-                                connectRemoteSite(site, password: pwd, in: pane)
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: site.remoteProtocol.systemIcon)
-                                        .foregroundColor(.green)
-                                        .frame(width: 18, alignment: .center)
-                                    Text(site.displayTitle)
-                                        .lineLimit(1)
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-
-                        Divider().padding(.vertical, 6)
-                    }
 
                     Button {
                         showSiteManagerSheet = true
