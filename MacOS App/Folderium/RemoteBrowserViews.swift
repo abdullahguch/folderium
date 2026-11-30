@@ -65,7 +65,7 @@ struct RemoteQuickconnectBar: View {
                 portString = "\(newProto.defaultPort)"
             }
 
-            TextField("Host (e.g. ftp.bluteem.com)", text: $host)
+            TextField("Host (e.g. ftp.example.com)", text: $host)
                 .textFieldStyle(.roundedBorder)
                 .frame(minWidth: 160, maxWidth: 220)
 
@@ -297,7 +297,7 @@ struct SiteManagerSheetView: View {
 
                         HStack(spacing: 12) {
                             LabeledContent("Host:") {
-                                TextField("ftp.bluteem.com", text: $editingSite.host)
+                                TextField("ftp.example.com", text: $editingSite.host)
                                     .textFieldStyle(.roundedBorder)
                             }
                             LabeledContent("Port:") {
