@@ -91,7 +91,6 @@ folderium/
 │   ├── scripts/
 │   └── folderium.svg
 ├── Folderium Screenshots/
-├── Folderium Website/
 ├── .github/workflows/build.yml
 ├── README.md
 └── CONTRIBUTING.md
