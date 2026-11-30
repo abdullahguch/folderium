@@ -28,6 +28,7 @@ jobs:
                     -scheme Folderium \
                     -configuration Debug \
                     -derivedDataPath build \
+                    CODE_SIGNING_ALLOWED=NO \
                     clean build
 
             - name: Build for Release
@@ -36,6 +37,7 @@ jobs:
                     -scheme Folderium \
                     -configuration Release \
                     -derivedDataPath build \
+                    CODE_SIGNING_ALLOWED=NO \
                     clean build
 
             - name: Upload Build Artifacts
