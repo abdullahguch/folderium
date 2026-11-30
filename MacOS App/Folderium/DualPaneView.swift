@@ -274,6 +274,10 @@ struct DualPaneView: View {
                     createNewFolderInActivePane()
                 }
                 .disabled(!canCreateFolderInActivePane)
+                explorerToolbarButton("New File", systemImage: "doc.badge.plus") {
+                    createNewFileInActivePane()
+                }
+                .disabled(!canCreateFolderInActivePane || activeRemoteSite != nil)
                 
                 Divider().frame(height: 18)
                 
@@ -343,13 +347,15 @@ struct DualPaneView: View {
                 let displayedRightPaneWidth = isSinglePaneMode ? remainingWidth : rightPaneWidth
                 let leftSidebarWidth = min(max(quickAccessWidth, 150), displayedLeftPaneWidth * 0.45)
                 let rightSidebarWidth = min(max(quickAccessWidth, 150), displayedRightPaneWidth * 0.45)
-                let leftContentWidth = max(displayedLeftPaneWidth - (showNavigationPane ? (leftSidebarWidth + 6) : 0), 120)
-                let rightContentWidth = max(displayedRightPaneWidth - (showNavigationPane ? (rightSidebarWidth + 6) : 0), 120)
+                let showLeftQuickAccess = showNavigationPane && leftRemoteSite == nil
+                let showRightQuickAccess = showNavigationPane && rightRemoteSite == nil
+                let leftContentWidth = max(displayedLeftPaneWidth - (showLeftQuickAccess ? (leftSidebarWidth + 6) : 0), 120)
+                let rightContentWidth = max(displayedRightPaneWidth - (showRightQuickAccess ? (rightSidebarWidth + 6) : 0), 120)
                 
                 HStack(spacing: 0) {
                     if !isSinglePaneMode || activePane == .left {
                         HStack(spacing: 0) {
-                            if showNavigationPane {
+                            if showLeftQuickAccess {
                                 quickAccessSidebar(for: .left)
                                     .frame(width: leftSidebarWidth)
                                 
@@ -466,7 +472,7 @@ struct DualPaneView: View {
                     
                     if !isSinglePaneMode || activePane == .right {
                         HStack(spacing: 0) {
-                            if showNavigationPane {
+                            if showRightQuickAccess {
                                 quickAccessSidebar(for: .right)
                                     .frame(width: rightSidebarWidth)
                                 
@@ -1786,6 +1792,37 @@ struct DualPaneView: View {
             }
         } catch {
             print("Error creating folder in active pane: \(error)")
+        }
+    }
+
+    private func createNewFileInActivePane() {
+        guard activeRemoteSite == nil else { return }
+        let targetDirectory = activePane == .left ? leftPath : rightPath
+        let baseName = "New File"
+        let ext = "txt"
+        var candidateName = "\(baseName).\(ext)"
+        var counter = 1
+
+        while FileManager.default.fileExists(atPath: targetDirectory.appendingPathComponent(candidateName).path) {
+            candidateName = "\(baseName) \(counter).\(ext)"
+            counter += 1
+        }
+
+        let newFileURL = targetDirectory.appendingPathComponent(candidateName)
+        do {
+            try "".write(to: newFileURL, atomically: true, encoding: .utf8)
+            suppressDirectoryWatcher(for: targetDirectory)
+            if activePane == .left {
+                leftSelection = [newFileURL]
+                onSelectionChange?(leftSelection)
+                leftScrollToAndEditURL = newFileURL
+            } else {
+                rightSelection = [newFileURL]
+                onSelectionChange?(rightSelection)
+                rightScrollToAndEditURL = newFileURL
+            }
+        } catch {
+            print("Error creating file in active pane: \(error)")
         }
     }
 }
