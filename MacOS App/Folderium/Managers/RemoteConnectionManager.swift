@@ -370,6 +370,7 @@ final class RemoteConnectionManager: ObservableObject {
     private var activeSites: [UUID: RemoteSiteProfile] = [:]
     private var sessionUploadConflictAction: RemoteTransferConflictAction?
     private var sessionDownloadConflictAction: RemoteTransferConflictAction?
+    private var tls12FallbackSiteIDs: Set<UUID> = []
 
     private init() {
         loadSavedSites()
@@ -1342,7 +1343,8 @@ final class RemoteConnectionManager: ObservableObject {
         password: String,
         remotePath: String,
         customRequest: String?,
-        extraArguments: [String]
+        extraArguments: [String],
+        forceTLS12: Bool = false
     ) async throws -> String {
         let urlString = Self.buildCurlURL(site: site, remotePath: remotePath)
         var args: [String] = [
@@ -1360,14 +1362,22 @@ final class RemoteConnectionManager: ObservableObject {
         }
 
         // TLS / Encryption handling via macOS SecureTransport
+        let isFTPS = site.remoteProtocol == .ftpsExplicit || site.remoteProtocol == .ftpsImplicit
+        let shouldForceTLS12 = isFTPS && (forceTLS12 || tls12FallbackSiteIDs.contains(site.id))
         switch site.remoteProtocol {
         case .ftpsExplicit:
             args.append("--ssl-reqd")
+            if shouldForceTLS12 {
+                args += ["--tlsv1.2", "--tls-max", "1.2"]
+            }
             if site.allowInsecureCertificates {
                 args.append("-k")
             }
         case .ftpsImplicit:
             args.append("--ssl-reqd")
+            if shouldForceTLS12 {
+                args += ["--tlsv1.2", "--tls-max", "1.2"]
+            }
             if site.allowInsecureCertificates {
                 args.append("-k")
             }
@@ -1397,6 +1407,30 @@ final class RemoteConnectionManager: ObservableObject {
         parseAndRecordVerboseCurlLogs(host: site.host, stderr: stderr)
 
         if exitCode != 0 {
+            let isDataChannelTLSError = isFTPS && !shouldForceTLS12 && (
+                stderr.contains("426") ||
+                stderr.contains("Data connection closed") ||
+                exitCode == 18 ||
+                exitCode == 56 ||
+                exitCode == 35
+            )
+            if isDataChannelTLSError {
+                tls12FallbackSiteIDs.insert(site.id)
+                appendLog(
+                    host: site.host,
+                    kind: .tls,
+                    message: "Retrying with TLS 1.2 (--tlsv1.2 --tls-max 1.2) after FTPS data channel error"
+                )
+                return try await runCurlCommand(
+                    site: site,
+                    password: password,
+                    remotePath: remotePath,
+                    customRequest: customRequest,
+                    extraArguments: extraArguments,
+                    forceTLS12: true
+                )
+            }
+
             let cleanErr = Self.extractReadableCurlError(stderr: stderr, exitCode: exitCode)
             appendLog(host: site.host, kind: .error, message: cleanErr)
             throw NSError(
