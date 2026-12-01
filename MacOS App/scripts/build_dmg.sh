@@ -101,9 +101,4 @@ hdiutil verify "$DMG_NAME"
 echo -e "${GREEN}🎉 DMG created successfully: $DMG_NAME${NC}"
 echo -e "${GREEN}📊 DMG size: $(du -h "$DMG_NAME" | cut -f1)${NC}"
 
-WEBSITE_DMG_LINK="../website/$DMG_NAME"
-rm -f "$WEBSITE_DMG_LINK"
-ln -sf "../MacOS App/$DMG_NAME" "$WEBSITE_DMG_LINK"
-echo -e "${GREEN}🔗 Website download link updated: $WEBSITE_DMG_LINK${NC}"
-
 open -R "$DMG_NAME"
