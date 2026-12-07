@@ -74,6 +74,12 @@ struct DualPaneView: View {
     @State private var rightRemotePendingAction: RemotePaneAction?
     @State private var leftScrollToAndEditURL: URL?
     @State private var rightScrollToAndEditURL: URL?
+    @State private var leftScrollToURL: URL?
+    @State private var rightScrollToURL: URL?
+    @State private var typeSelectQuery: String = ""
+    @State private var typeSelectLastKeyTime: Date = .distantPast
+    @State private var keyboardAnchorURL: URL?
+    @State private var keyboardFocusURL: URL?
     @ObservedObject private var remoteManager = RemoteConnectionManager.shared
     let isSinglePaneMode: Bool
     
@@ -416,7 +422,8 @@ struct DualPaneView: View {
                                 onFocus: {
                                     activePane = .left
                                 },
-                                scrollToAndEditURL: $leftScrollToAndEditURL
+                                scrollToAndEditURL: $leftScrollToAndEditURL,
+                                scrollToURL: $leftScrollToURL
                             )
                             .frame(maxWidth: .infinity)
                             .onChange(of: leftSelection) { _, _ in
@@ -533,7 +540,8 @@ struct DualPaneView: View {
                                 onFocus: {
                                     activePane = .right
                                 },
-                                scrollToAndEditURL: $rightScrollToAndEditURL
+                                scrollToAndEditURL: $rightScrollToAndEditURL,
+                                scrollToURL: $rightScrollToURL
                             )
                             .frame(maxWidth: .infinity)
                             .onChange(of: rightSelection) { _, _ in
@@ -1666,12 +1674,18 @@ struct DualPaneView: View {
             }
 
             guard let eventCombo = ShortcutParser.comboFromEvent(event) else {
+                if handleArrowKeyNavigation(event) || handleTypeSelectKey(event) {
+                    return nil
+                }
                 return event
             }
 
             guard let binding = activeShortcutBindings.first(where: {
                 $0.isEnabled && ShortcutParser.normalizedCombo($0.combo) == eventCombo
             }) else {
+                if handleArrowKeyNavigation(event) || handleTypeSelectKey(event) {
+                    return nil
+                }
                 return event
             }
 
@@ -1695,6 +1709,168 @@ struct DualPaneView: View {
             NSEvent.removeMonitor(monitor)
             shortcutMonitor = nil
         }
+    }
+
+    private func handleArrowKeyNavigation(_ event: NSEvent) -> Bool {
+        guard hostingWindow?.attachedSheet == nil else { return false }
+        guard activeRemoteSite == nil else { return false }
+
+        // 125 = Down Arrow, 126 = Up Arrow
+        let delta: Int
+        switch event.keyCode {
+        case 125: delta = 1
+        case 126: delta = -1
+        default: return false
+        }
+
+        if let responder = NSApp.keyWindow?.firstResponder as? NSTextView,
+           responder.isEditable {
+            return false
+        }
+
+        let disallowedModifiers: NSEvent.ModifierFlags = [.command, .control, .option]
+        guard event.modifierFlags.intersection(disallowedModifiers).isEmpty else {
+            return false
+        }
+
+        let orderedURLs = activePane == .left ? leftDisplayedURLs : rightDisplayedURLs
+        guard !orderedURLs.isEmpty else { return false }
+
+        let isShiftPressed = event.modifierFlags.contains(.shift)
+        let currentSelection = activePaneSelection
+
+        let fallbackCurrent: URL = {
+            if let focus = keyboardFocusURL, orderedURLs.contains(focus), currentSelection.contains(focus) {
+                return focus
+            }
+            if let selected = orderedURLs.first(where: { currentSelection.contains($0) }) {
+                return selected
+            }
+            return delta > 0 ? orderedURLs.first! : orderedURLs.last!
+        }()
+
+        let nextURL: URL
+        let newSelection: Set<URL>
+
+        if let currentIndex = orderedURLs.firstIndex(of: fallbackCurrent) {
+            let nextIndex = min(max(currentIndex + delta, 0), orderedURLs.count - 1)
+            nextURL = orderedURLs[nextIndex]
+
+            if isShiftPressed {
+                let anchor = (keyboardAnchorURL.flatMap { orderedURLs.contains($0) ? $0 : nil }) ?? fallbackCurrent
+                if let anchorIndex = orderedURLs.firstIndex(of: anchor) {
+                    let startIndex = min(anchorIndex, nextIndex)
+                    let endIndex = max(anchorIndex, nextIndex)
+                    newSelection = Set(orderedURLs[startIndex...endIndex])
+                    keyboardAnchorURL = anchor
+                } else {
+                    newSelection = [nextURL]
+                    keyboardAnchorURL = nextURL
+                }
+            } else {
+                newSelection = [nextURL]
+                keyboardAnchorURL = nextURL
+            }
+        } else {
+            nextURL = delta > 0 ? orderedURLs.first! : orderedURLs.last!
+            newSelection = [nextURL]
+            keyboardAnchorURL = nextURL
+        }
+
+        keyboardFocusURL = nextURL
+
+        if activePane == .left {
+            leftSelection = newSelection
+            onSelectionChange?(leftSelection)
+            leftScrollToURL = nextURL
+        } else {
+            rightSelection = newSelection
+            onSelectionChange?(rightSelection)
+            rightScrollToURL = nextURL
+        }
+        return true
+    }
+
+    private func handleTypeSelectKey(_ event: NSEvent) -> Bool {
+        guard hostingWindow?.attachedSheet == nil else { return false }
+        guard activeRemoteSite == nil else { return false }
+
+        if let responder = NSApp.keyWindow?.firstResponder as? NSTextView,
+           responder.isEditable {
+            return false
+        }
+
+        let disallowedModifiers: NSEvent.ModifierFlags = [.command, .control, .option]
+        guard event.modifierFlags.intersection(disallowedModifiers).isEmpty else {
+            return false
+        }
+
+        guard let chars = event.charactersIgnoringModifiers,
+              chars.count == 1,
+              let scalar = chars.unicodeScalars.first,
+              CharacterSet.alphanumerics.contains(scalar) || CharacterSet.punctuationCharacters.contains(scalar) else {
+            return false
+        }
+
+        let orderedURLs = activePane == .left ? leftDisplayedURLs : rightDisplayedURLs
+        guard !orderedURLs.isEmpty else { return false }
+
+        let keyChar = chars.lowercased()
+        let now = Date()
+        let isWithinTimeout = now.timeIntervalSince(typeSelectLastKeyTime) <= 0.7
+        typeSelectLastKeyTime = now
+
+        let currentSelectedURL = activePaneSelection.first
+        let currentIndex = currentSelectedURL.flatMap { orderedURLs.firstIndex(of: $0) }
+
+        func matches(_ url: URL, prefix: String) -> Bool {
+            url.lastPathComponent.range(of: prefix, options: [.anchored, .caseInsensitive, .diacriticInsensitive]) != nil
+        }
+
+        func nextMatch(prefix: String, startAfterCurrent: Bool) -> URL? {
+            if startAfterCurrent, let currentIndex {
+                let tail = orderedURLs[(currentIndex + 1)...]
+                if let foundInTail = tail.first(where: { matches($0, prefix: prefix) }) {
+                    return foundInTail
+                }
+                let head = orderedURLs[...currentIndex]
+                return head.first(where: { matches($0, prefix: prefix) })
+            }
+            return orderedURLs.first(where: { matches($0, prefix: prefix) })
+        }
+
+        let matchedURL: URL?
+        if isWithinTimeout && !typeSelectQuery.isEmpty && typeSelectQuery != keyChar {
+            let combined = typeSelectQuery + keyChar
+            if let combinedMatch = nextMatch(prefix: combined, startAfterCurrent: false) {
+                typeSelectQuery = combined
+                matchedURL = combinedMatch
+            } else {
+                typeSelectQuery = keyChar
+                let alreadyOnPrefix = currentSelectedURL.map { matches($0, prefix: keyChar) } ?? false
+                matchedURL = nextMatch(prefix: keyChar, startAfterCurrent: alreadyOnPrefix)
+            }
+        } else {
+            typeSelectQuery = keyChar
+            let alreadyOnPrefix = currentSelectedURL.map { matches($0, prefix: keyChar) } ?? false
+            matchedURL = nextMatch(prefix: keyChar, startAfterCurrent: alreadyOnPrefix)
+        }
+
+        guard let targetURL = matchedURL else { return false }
+
+        keyboardAnchorURL = targetURL
+        keyboardFocusURL = targetURL
+
+        if activePane == .left {
+            leftSelection = [targetURL]
+            onSelectionChange?(leftSelection)
+            leftScrollToURL = targetURL
+        } else {
+            rightSelection = [targetURL]
+            onSelectionChange?(rightSelection)
+            rightScrollToURL = targetURL
+        }
+        return true
     }
 
     private func performShortcutAction(_ action: ShortcutAction) {
@@ -1860,6 +2036,7 @@ struct FilePaneView: View {
     let onDisplayedURLsChange: ([URL]) -> Void
     let onFocus: () -> Void
     @Binding var scrollToAndEditURL: URL?
+    @Binding var scrollToURL: URL?
     
     @State private var files: [FileItem] = []
     @State private var displayedFiles: [FileItem] = []
@@ -1976,7 +2153,8 @@ struct FilePaneView: View {
         onRecordMoveBatch: @escaping (_ title: String, _ pairs: [(from: URL, to: URL)]) -> Void,
         onDisplayedURLsChange: @escaping ([URL]) -> Void,
         onFocus: @escaping () -> Void,
-        scrollToAndEditURL: Binding<URL?> = .constant(nil)
+        scrollToAndEditURL: Binding<URL?> = .constant(nil),
+        scrollToURL: Binding<URL?> = .constant(nil)
     ) {
         _sortOrderRaw = AppStorage(wrappedValue: SortOrder.name.rawValue, "folderium.\(paneStorageID).sortOrder")
         _sortDirectionRaw = AppStorage(wrappedValue: SortDirection.ascending.rawValue, "folderium.\(paneStorageID).sortDirection")
@@ -1986,6 +2164,7 @@ struct FilePaneView: View {
         _searchText = searchText
         _isSearching = isSearching
         _scrollToAndEditURL = scrollToAndEditURL
+        _scrollToURL = scrollToURL
         self.showHiddenFiles = showHiddenFiles
         self.title = title
         self.isActive = isActive
@@ -2508,7 +2687,7 @@ struct FilePaneView: View {
     
     @ViewBuilder
     private func errorView(_ message: String) -> some View {
-        VStack {
+        VStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle")
                 .font(.system(size: 32))
                 .foregroundColor(.orange)
@@ -2517,6 +2696,18 @@ struct FilePaneView: View {
             Text(message)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+            if message.contains("No permission") {
+                Button("Grant Folder Access...") {
+                    let key: PaneBookmarkKey = title == "Left Pane" ? .left : .right
+                    if let accessibleURL = SandboxAccessManager.prepareNavigation(to: path, for: key) {
+                        path = accessibleURL
+                        loadFiles()
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .padding(.top, 4)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -2721,6 +2912,13 @@ struct FilePaneView: View {
             .onChange(of: scrollToAndEditURL) { _, targetURL in
                 guard let targetURL else { return }
                 handleScrollToAndInlineEdit(targetURL, scrollProxy: scrollProxy)
+            }
+            .onChange(of: scrollToURL) { _, targetURL in
+                guard let targetURL else { return }
+                withAnimation(.easeInOut(duration: 0.12)) {
+                    scrollProxy.scrollTo(targetURL, anchor: .center)
+                }
+                scrollToURL = nil
             }
             .onDrop(of: [.fileURL, .plainText], isTargeted: nil) { providers in
                 handleDrop(providers: providers, destinationFolder: nil)
@@ -3005,6 +3203,13 @@ struct FilePaneView: View {
             .onChange(of: scrollToAndEditURL) { _, targetURL in
                 guard let targetURL else { return }
                 handleScrollToAndInlineEdit(targetURL, scrollProxy: scrollProxy)
+            }
+            .onChange(of: scrollToURL) { _, targetURL in
+                guard let targetURL else { return }
+                withAnimation(.easeInOut(duration: 0.12)) {
+                    scrollProxy.scrollTo(targetURL, anchor: .center)
+                }
+                scrollToURL = nil
             }
             .onDrop(of: [.fileURL, .plainText], isTargeted: nil) { providers in
                 handleDrop(providers: providers, destinationFolder: nil)
@@ -3326,6 +3531,13 @@ struct FilePaneView: View {
                 }
             }
             
+            let key: PaneBookmarkKey = title == "Left Pane" ? .left : .right
+            if !SandboxAccessManager.isAccessibleDirectory(destinationURL) {
+                guard let accessibleURL = SandboxAccessManager.prepareNavigation(to: destinationURL, for: key) else {
+                    return
+                }
+                destinationURL = accessibleURL
+            }
             selection = []
             path = destinationURL
             print("Navigating to directory: \(destinationURL)")
@@ -4727,12 +4939,16 @@ enum PaneBookmarkKey: String {
 enum SandboxAccessManager {
     private static let leftBookmarkKey = "folderium.bookmark.left"
     private static let rightBookmarkKey = "folderium.bookmark.right"
+    private static let grantedBookmarksKey = "folderium.bookmarks.granted"
     private static var activeScopedURLs: [PaneBookmarkKey: URL] = [:]
+    private static var grantedScopedURLs: [String: URL] = [:]
+    private static var didRestoreGrantedBookmarks = false
     static let defaultDirectory = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         ?? URL(fileURLWithPath: NSHomeDirectory())
     
     @MainActor
     static func prepareNavigation(to url: URL, for pane: PaneBookmarkKey) -> URL? {
+        restoreAllGrantedBookmarksIfNeeded()
         let candidates = navigationCandidates(for: url)
         
         for candidate in candidates where isAccessibleDirectory(candidate) {
@@ -4848,6 +5064,7 @@ enum SandboxAccessManager {
         endActiveAccess(for: pane)
         activeScopedURLs[pane] = selectedURL
         saveBookmark(for: pane, url: selectedURL)
+        recordGrantedBookmark(selectedURL)
         
         let candidates = navigationCandidates(for: selectedURL)
         if let accessibleURL = candidates.first(where: { isAccessibleDirectory($0) }) {
@@ -4870,8 +5087,45 @@ enum SandboxAccessManager {
     
     static func endActiveAccess(for pane: PaneBookmarkKey) {
         if let scopedURL = activeScopedURLs[pane] {
-            scopedURL.stopAccessingSecurityScopedResource()
+            if grantedScopedURLs[scopedURL.standardizedFileURL.path] == nil {
+                scopedURL.stopAccessingSecurityScopedResource()
+            }
             activeScopedURLs[pane] = nil
+        }
+    }
+
+    private static func recordGrantedBookmark(_ url: URL) {
+        let keyPath = url.standardizedFileURL.path
+        grantedScopedURLs[keyPath] = url
+        guard let data = try? url.bookmarkData(
+            options: .withSecurityScope,
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        ) else { return }
+        var stored = UserDefaults.standard.dictionary(forKey: grantedBookmarksKey) as? [String: Data] ?? [:]
+        stored[keyPath] = data
+        UserDefaults.standard.set(stored, forKey: grantedBookmarksKey)
+    }
+
+    private static func restoreAllGrantedBookmarksIfNeeded() {
+        guard !didRestoreGrantedBookmarks else { return }
+        didRestoreGrantedBookmarks = true
+        guard let stored = UserDefaults.standard.dictionary(forKey: grantedBookmarksKey) as? [String: Data] else {
+            return
+        }
+        for (pathKey, data) in stored {
+            var isStale = false
+            if let url = try? URL(
+                resolvingBookmarkData: data,
+                options: .withSecurityScope,
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            ), url.startAccessingSecurityScopedResource() {
+                grantedScopedURLs[pathKey] = url
+                if isStale {
+                    recordGrantedBookmark(url)
+                }
+            }
         }
     }
     

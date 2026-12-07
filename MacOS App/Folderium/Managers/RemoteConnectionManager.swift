@@ -753,29 +753,41 @@ final class RemoteConnectionManager: ObservableObject {
 
     func deleteItem(site: RemoteSiteProfile, item: RemoteFileItem) async throws {
         let pwd = password(for: site)
-        let parentDir = Self.parentRemotePath(of: item.fullPath)
         let cmd = item.isDirectory ? "RMD" : "DELE"
         appendLog(host: site.host, kind: .command, message: "\(cmd) \(item.fullPath)")
 
         try await performTrackedOperation(site: site, direction: .delete, remotePath: item.fullPath, fileName: item.name) {
-            if site.remoteProtocol == .sftp {
-                let sftpCmd = item.isDirectory ? "rmdir" : "rm"
-                try await runSFTPBatchCommand(
-                    site: site,
-                    password: pwd,
-                    command: "\(sftpCmd) \"\(Self.escapeSFTPPath(item.fullPath))\""
-                )
-            } else {
-                _ = try await runCurlCommand(
-                    site: site,
-                    password: pwd,
-                    remotePath: Self.normalizeRemotePath(parentDir, isDirectory: true),
-                    customRequest: nil,
-                    extraArguments: ["-Q", "\(cmd) \(item.fullPath)"]
-                )
-            }
+            try await deleteItemRecursively(site: site, item: item, password: pwd)
         }
         appendLog(host: site.host, kind: .response, message: "Deleted \(item.fullPath)")
+    }
+
+    private func deleteItemRecursively(site: RemoteSiteProfile, item: RemoteFileItem, password pwd: String) async throws {
+        if item.isDirectory {
+            let children = try await listDirectory(site: site, path: item.fullPath, showHidden: true)
+            for child in children {
+                try await deleteItemRecursively(site: site, item: child, password: pwd)
+            }
+        }
+
+        if site.remoteProtocol == .sftp {
+            let sftpCmd = item.isDirectory ? "rmdir" : "rm"
+            try await runSFTPBatchCommand(
+                site: site,
+                password: pwd,
+                command: "\(sftpCmd) \"\(Self.escapeSFTPPath(item.fullPath))\""
+            )
+        } else {
+            let parentDir = Self.parentRemotePath(of: item.fullPath)
+            let cmd = item.isDirectory ? "RMD" : "DELE"
+            _ = try await runCurlCommand(
+                site: site,
+                password: pwd,
+                remotePath: Self.normalizeRemotePath(parentDir, isDirectory: true),
+                customRequest: nil,
+                extraArguments: ["-Q", "\(cmd) \(item.fullPath)"]
+            )
+        }
     }
 
     func changePermissions(site: RemoteSiteProfile, remotePath: String, octalMode: String) async throws {
@@ -1056,11 +1068,36 @@ final class RemoteConnectionManager: ObservableObject {
         let fileSize = resourceValues?.fileSize.map(Int64.init) ?? 0
         let sourceModifiedDate = resourceValues?.contentModificationDate
 
+        let didAccess = localURL.startAccessingSecurityScopedResource()
+        defer {
+            if didAccess {
+                localURL.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        let normalizedDir = Self.normalizeRemotePath(remoteDestinationDir, isDirectory: true)
+        if directoryCache[normalizedDir] == nil {
+            directoryCache[normalizedDir] = (try? await listDirectory(site: site, path: normalizedDir, showHidden: true)) ?? []
+        }
+
         if isDir {
-            let remoteDirPath = Self.joinRemotePath(remoteDestinationDir, child: localURL.lastPathComponent)
-            try? await createDirectory(site: site, parentPath: remoteDestinationDir, folderName: localURL.lastPathComponent)
-            let children = (try? FileManager.default.contentsOfDirectory(at: localURL, includingPropertiesForKeys: nil)) ?? []
+            let folderName = localURL.lastPathComponent
+            let remoteDirPath = Self.joinRemotePath(normalizedDir, child: folderName)
+            let alreadyExists = directoryCache[normalizedDir]?.contains(where: { $0.isDirectory && $0.name == folderName }) ?? false
             var uploadedAny = false
+
+            if !alreadyExists {
+                do {
+                    try await createDirectory(site: site, parentPath: normalizedDir, folderName: folderName)
+                    directoryCache[Self.normalizeRemotePath(remoteDirPath, isDirectory: true)] = []
+                    uploadedAny = true
+                } catch {
+                    appendLog(host: site.host, kind: .error, message: "Create folder failed (\(folderName)): \(error.localizedDescription)")
+                    return false
+                }
+            }
+
+            let children = (try? FileManager.default.contentsOfDirectory(at: localURL, includingPropertiesForKeys: nil)) ?? []
             for child in children {
                 if didCancel { break }
                 let childUploaded = await processUploadItem(
@@ -1076,11 +1113,6 @@ final class RemoteConnectionManager: ObservableObject {
                 }
             }
             return uploadedAny
-        }
-
-        let normalizedDir = Self.normalizeRemotePath(remoteDestinationDir, isDirectory: true)
-        if directoryCache[normalizedDir] == nil {
-            directoryCache[normalizedDir] = (try? await listDirectory(site: site, path: normalizedDir, showHidden: true)) ?? []
         }
 
         var targetFileName = localURL.lastPathComponent
