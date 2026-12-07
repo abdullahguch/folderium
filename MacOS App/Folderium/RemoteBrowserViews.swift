@@ -501,6 +501,8 @@ struct RemoteFilePaneView: View {
     let onDisconnect: () -> Void
     let onRefreshOppositeLocalPane: () -> Void
     @Binding var pendingAction: RemotePaneAction?
+    @Binding var scrollToPath: String?
+    var onDisplayedPathsChange: (([String]) -> Void)? = nil
 
     @State private var items: [RemoteFileItem] = []
     @State private var displayedItems: [RemoteFileItem] = []
@@ -518,6 +520,8 @@ struct RemoteFilePaneView: View {
     @State private var sortDirection: FilePaneView.SortDirection = .ascending
     @State private var selectionAnchorPath: String?
     @State private var treeSeedUpdate: RemoteTreeSeed?
+    @State private var dropTargetedFolderPath: String?
+    @State private var loadTask: Task<Void, Never>?
 
     private static let internalDragPrefix = "folderium-internal-drag-v1"
     private static let remoteDragPrefix = "folderium-remote-drag-v2"
@@ -823,23 +827,33 @@ struct RemoteFilePaneView: View {
 
                         Divider()
 
-                        ScrollView {
-                            LazyVStack(spacing: 0) {
-                                ForEach(Array(displayedItems.enumerated()), id: \.element.id) { index, item in
-                                    remoteRow(item: item, isStriped: index % 2 == 1)
+                        ScrollViewReader { scrollProxy in
+                            ScrollView {
+                                LazyVStack(spacing: 0) {
+                                    ForEach(Array(displayedItems.enumerated()), id: \.element.id) { index, item in
+                                        remoteRow(item: item, isStriped: index % 2 == 1)
+                                            .id(item.fullPath)
+                                    }
                                 }
                             }
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .onDrop(of: [.fileURL, .plainText], isTargeted: nil) { providers in
-                            handleDropToRemote(providers: providers, targetRemoteDir: remotePath)
-                        }
-                        .contextMenu {
-                            Button("New Remote Folder...") {
-                                promptCreateFolder()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .onChange(of: scrollToPath) { _, targetPath in
+                                guard let targetPath else { return }
+                                withAnimation(.easeInOut(duration: 0.12)) {
+                                    scrollProxy.scrollTo(targetPath, anchor: .center)
+                                }
+                                scrollToPath = nil
                             }
-                            Button("Refresh") {
-                                loadRemoteDirectory()
+                            .onDrop(of: [.fileURL, .plainText], isTargeted: nil) { providers in
+                                handleDropToRemote(providers: providers, targetRemoteDir: remotePath)
+                            }
+                            .contextMenu {
+                                Button("New Remote Folder...") {
+                                    promptCreateFolder()
+                                }
+                                Button("Refresh") {
+                                    loadRemoteDirectory()
+                                }
                             }
                         }
                     }
@@ -1026,7 +1040,9 @@ struct RemoteFilePaneView: View {
             return [item]
         }()
 
-        HStack(spacing: 14) {
+        let isDropTarget = item.isDirectory && dropTargetedFolderPath == item.fullPath
+
+        return HStack(spacing: 14) {
             ForEach(remoteVisibleColumns, id: \.self) { column in
                 remoteRowCell(for: column, item: item)
             }
@@ -1035,11 +1051,35 @@ struct RemoteFilePaneView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(
-            isSelected
-                ? Color.accentColor.opacity(0.3)
-                : (isStriped ? FolderiumTheme.stripedRowBackground(isSoftDark: softDarkThemeEnabled) : Color.clear)
+            isDropTarget
+                ? Color.accentColor.opacity(0.22)
+                : (isSelected
+                    ? Color.accentColor.opacity(0.3)
+                    : (isStriped ? FolderiumTheme.stripedRowBackground(isSoftDark: softDarkThemeEnabled) : Color.clear))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 4)
+                .stroke(isDropTarget ? Color.accentColor : Color.clear, lineWidth: 2)
+                .allowsHitTesting(false)
         )
         .contentShape(Rectangle())
+        .onDrop(
+            of: [.fileURL, .plainText],
+            isTargeted: item.isDirectory
+                ? Binding(
+                    get: { dropTargetedFolderPath == item.fullPath },
+                    set: { targeted in
+                        if targeted {
+                            dropTargetedFolderPath = item.fullPath
+                        } else if dropTargetedFolderPath == item.fullPath {
+                            dropTargetedFolderPath = nil
+                        }
+                    }
+                )
+                : nil
+        ) { providers in
+            handleDropToRemote(providers: providers, targetRemoteDir: item.isDirectory ? item.fullPath : remotePath)
+        }
         .overlay {
             RowMouseCaptureView { event in
                 let flags = event.modifierFlags
@@ -1199,29 +1239,36 @@ struct RemoteFilePaneView: View {
     }
 
     private func loadRemoteDirectory() {
+        loadTask?.cancel()
         if items.isEmpty {
             isLoading = true
         }
         errorMessage = nil
         let targetPath = RemoteConnectionManager.normalizeRemotePath(remotePath, isDirectory: false)
-        Task {
+        loadTask = Task {
             do {
                 let fetched = try await connectionManager.listDirectory(
                     site: site,
                     path: targetPath,
                     showHidden: showHiddenFiles
                 )
+                guard !Task.isCancelled else { return }
                 let subdirs = fetched.filter(\.isDirectory).map {
                     RemoteConnectionManager.normalizeRemotePath($0.fullPath, isDirectory: false)
                 }
                 await MainActor.run {
+                    guard !Task.isCancelled,
+                          RemoteConnectionManager.normalizeRemotePath(self.remotePath, isDirectory: false) == targetPath else { return }
                     self.items = fetched
                     self.applySearchFilter()
                     self.isLoading = false
                     self.treeSeedUpdate = RemoteTreeSeed(path: targetPath, subdirs: subdirs)
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
+                    guard !Task.isCancelled,
+                          RemoteConnectionManager.normalizeRemotePath(self.remotePath, isDirectory: false) == targetPath else { return }
                     self.errorMessage = error.localizedDescription
                     self.isLoading = false
                 }
@@ -1262,6 +1309,7 @@ struct RemoteFilePaneView: View {
         }
 
         displayedItems = filtered
+        onDisplayedPathsChange?(filtered.map(\.fullPath))
     }
 
     private func handleExternalAction(_ action: RemotePaneAction) {

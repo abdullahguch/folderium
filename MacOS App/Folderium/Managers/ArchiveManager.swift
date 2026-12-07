@@ -171,6 +171,7 @@ class ArchiveManager: ObservableObject {
                     process.standardError = pipe
                     
                     try process.run()
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
                     process.waitUntilExit()
                     
                     print("Unzip process finished with status: \(process.terminationStatus)")
@@ -179,7 +180,6 @@ class ArchiveManager: ObservableObject {
                         print("ZIP extraction successful")
                         continuation.resume()
                     } else {
-                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
                         let errorString = String(data: data, encoding: .utf8) ?? "Unknown error"
                         print("ZIP extraction failed: \(errorString)")
                         continuation.resume(throwing: ArchiveError.extractionFailed(errorString))
@@ -206,15 +206,14 @@ class ArchiveManager: ObservableObject {
                     process.standardError = pipe
                     
                     try process.run()
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
                     process.waitUntilExit()
                     
                     if process.terminationStatus == 0 {
-                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
                         let output = String(data: data, encoding: .utf8) ?? ""
                         let items = ArchiveManager.shared.parseZIPListOutput(output)
                         continuation.resume(returning: items)
                     } else {
-                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
                         let errorString = String(data: data, encoding: .utf8) ?? "Unknown error"
                         continuation.resume(throwing: ArchiveError.listingFailed(errorString))
                     }
@@ -243,12 +242,12 @@ class ArchiveManager: ObservableObject {
                     process.standardError = pipe
                     
                     try process.run()
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
                     process.waitUntilExit()
                     
                     if process.terminationStatus == 0 {
                         continuation.resume()
                     } else {
-                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
                         let errorString = String(data: data, encoding: .utf8) ?? "Unknown error"
                         continuation.resume(throwing: ArchiveError.extractionFailed(errorString))
                     }
@@ -273,15 +272,14 @@ class ArchiveManager: ObservableObject {
                     process.standardError = pipe
                     
                     try process.run()
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
                     process.waitUntilExit()
                     
                     if process.terminationStatus == 0 {
-                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
                         let output = String(data: data, encoding: .utf8) ?? ""
                         let items = ArchiveManager.shared.parseTARListOutput(output)
                         continuation.resume(returning: items)
                     } else {
-                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
                         let errorString = String(data: data, encoding: .utf8) ?? "Unknown error"
                         continuation.resume(throwing: ArchiveError.listingFailed(errorString))
                     }
@@ -312,10 +310,10 @@ class ArchiveManager: ObservableObject {
                     let outputFile = destinationURL.appendingPathComponent(archiveURL.deletingPathExtension().lastPathComponent)
                     
                     try process.run()
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
                     process.waitUntilExit()
                     
                     if process.terminationStatus == 0 {
-                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
                         try data.write(to: outputFile)
                         if Self.isTarGzipArchive(archiveURL) {
                             _ = try Self.runProcess(executablePath: "/usr/bin/tar", arguments: ["-xf", outputFile.path, "-C", destinationURL.path])
@@ -323,7 +321,6 @@ class ArchiveManager: ObservableObject {
                         }
                         continuation.resume()
                     } else {
-                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
                         let errorString = String(data: data, encoding: .utf8) ?? "Unknown error"
                         continuation.resume(throwing: ArchiveError.extractionFailed(errorString))
                     }
@@ -369,10 +366,10 @@ class ArchiveManager: ObservableObject {
                     let outputFile = destinationURL.appendingPathComponent(archiveURL.deletingPathExtension().lastPathComponent)
                     
                     try process.run()
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
                     process.waitUntilExit()
                     
                     if process.terminationStatus == 0 {
-                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
                         try data.write(to: outputFile)
                         if Self.isTarBzip2Archive(archiveURL) {
                             _ = try Self.runProcess(executablePath: "/usr/bin/tar", arguments: ["-xf", outputFile.path, "-C", destinationURL.path])
@@ -380,7 +377,6 @@ class ArchiveManager: ObservableObject {
                         }
                         continuation.resume()
                     } else {
-                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
                         let errorString = String(data: data, encoding: .utf8) ?? "Unknown error"
                         continuation.resume(throwing: ArchiveError.extractionFailed(errorString))
                     }
@@ -613,9 +609,9 @@ class ArchiveManager: ObservableObject {
         process.standardOutput = outputPipe
         process.standardError = outputPipe
         try process.run()
+        let data = outputPipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
 
-        let data = outputPipe.fileHandleForReading.readDataToEndOfFile()
         let output = String(data: data, encoding: .utf8) ?? ""
         if process.terminationStatus != 0 {
             throw ArchiveError.extractionFailed(output.isEmpty ? "Command failed with exit code \(process.terminationStatus)" : output)
@@ -771,6 +767,7 @@ extension ArchiveManager {
                     process.standardError = pipe
                     
                     try process.run()
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
                     process.waitUntilExit()
                     
                     print("Zip process finished with status: \(process.terminationStatus)")
@@ -779,7 +776,6 @@ extension ArchiveManager {
                         print("ZIP compression successful")
                         continuation.resume()
                     } else {
-                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
                         let errorString = String(data: data, encoding: .utf8) ?? "Unknown error"
                         print("ZIP compression failed: \(errorString)")
                         continuation.resume(throwing: ArchiveError.creationFailed(errorString))
@@ -816,12 +812,12 @@ extension ArchiveManager {
                     process.standardError = pipe
                     
                     try process.run()
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
                     process.waitUntilExit()
                     
                     if process.terminationStatus == 0 {
                         continuation.resume()
                     } else {
-                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
                         let errorString = String(data: data, encoding: .utf8) ?? "Unknown error"
                         continuation.resume(throwing: ArchiveError.creationFailed(errorString))
                     }
@@ -852,6 +848,7 @@ extension ArchiveManager {
                     process.standardOutput = outputFile
                     
                     try process.run()
+                    let errorData = pipe.fileHandleForReading.readDataToEndOfFile()
                     process.waitUntilExit()
                     
                     outputFile?.closeFile()
@@ -861,8 +858,7 @@ extension ArchiveManager {
                         try? FileManager.default.removeItem(at: tarURL)
                         continuation.resume()
                     } else {
-                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                        let errorString = String(data: data, encoding: .utf8) ?? "Unknown error"
+                        let errorString = String(data: errorData, encoding: .utf8) ?? "Unknown error"
                         continuation.resume(throwing: ArchiveError.creationFailed(errorString))
                     }
                 } catch {
@@ -892,6 +888,7 @@ extension ArchiveManager {
                     process.standardOutput = outputFile
                     
                     try process.run()
+                    let errorData = pipe.fileHandleForReading.readDataToEndOfFile()
                     process.waitUntilExit()
                     
                     outputFile?.closeFile()
@@ -901,8 +898,7 @@ extension ArchiveManager {
                         try? FileManager.default.removeItem(at: tarURL)
                         continuation.resume()
                     } else {
-                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                        let errorString = String(data: data, encoding: .utf8) ?? "Unknown error"
+                        let errorString = String(data: errorData, encoding: .utf8) ?? "Unknown error"
                         continuation.resume(throwing: ArchiveError.creationFailed(errorString))
                     }
                 } catch {
@@ -936,12 +932,12 @@ extension ArchiveManager {
                     process.standardError = pipe
                     
                     try process.run()
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
                     process.waitUntilExit()
                     
                     if process.terminationStatus == 0 {
                         continuation.resume()
                     } else {
-                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
                         let errorString = String(data: data, encoding: .utf8) ?? "Unknown error"
                         continuation.resume(throwing: ArchiveError.creationFailed(errorString))
                     }

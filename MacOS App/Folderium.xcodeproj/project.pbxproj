@@ -18,6 +18,8 @@
 		A1234567890123456789014E /* TerminalManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1234567890123456789014F /* TerminalManager.swift */; };
 		A1234567890123456789015C /* RemoteConnectionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1234567890123456789015D /* RemoteConnectionManager.swift */; };
 		A1234567890123456789015E /* RemoteBrowserViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1234567890123456789015F /* RemoteBrowserViews.swift */; };
+		A12345678901234567890160 /* FilePaneView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A12345678901234567890161 /* FilePaneView.swift */; };
+		A12345678901234567890162 /* FilePaneComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A12345678901234567890163 /* FilePaneComponents.swift */; };
 		A1234567890123456789015A /* libarchive.dylib in Frameworks */ = {isa = PBXBuildFile; fileRef = A1234567890123456789015B /* libarchive.dylib */; };
 /* End PBXBuildFile section */
 
@@ -33,6 +35,8 @@
 		A1234567890123456789014F /* TerminalManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalManager.swift; sourceTree = "<group>"; };
 		A1234567890123456789015D /* RemoteConnectionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteConnectionManager.swift; sourceTree = "<group>"; };
 		A1234567890123456789015F /* RemoteBrowserViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteBrowserViews.swift; sourceTree = "<group>"; };
+		A12345678901234567890161 /* FilePaneView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilePaneView.swift; sourceTree = "<group>"; };
+		A12345678901234567890163 /* FilePaneComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilePaneComponents.swift; sourceTree = "<group>"; };
 		A1234567890123456789015B /* libarchive.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; path = libarchive.dylib; sourceTree = "<group>"; };
 		A1234567890123456789016A /* Folderium.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Folderium.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1234567890123456789016B /* Folderium.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Folderium.entitlements; sourceTree = "<group>"; };
@@ -66,6 +70,8 @@
 				A1234567890123456789012D /* ContentView.swift */,
 				A1234567890123456789013D /* DualPaneView.swift */,
 				A1234567890123456789015F /* RemoteBrowserViews.swift */,
+				A12345678901234567890161 /* FilePaneView.swift */,
+				A12345678901234567890163 /* FilePaneComponents.swift */,
 				A1234567890123456789017B /* Managers */,
 				A1234567890123456789012F /* Assets.xcassets */,
 				A1234567890123456789016B /* Folderium.entitlements */,
@@ -177,6 +183,8 @@
 				A1234567890123456789012C /* ContentView.swift in Sources */,
 				A1234567890123456789013C /* DualPaneView.swift in Sources */,
 				A1234567890123456789015E /* RemoteBrowserViews.swift in Sources */,
+				A12345678901234567890160 /* FilePaneView.swift in Sources */,
+				A12345678901234567890162 /* FilePaneComponents.swift in Sources */,
 				A1234567890123456789013E /* FileManager.swift in Sources */,
 				A1234567890123456789014A /* ArchiveManager.swift in Sources */,
 				A1234567890123456789014C /* SearchManager.swift in Sources */,

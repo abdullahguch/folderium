@@ -1422,7 +1422,10 @@ final class RemoteConnectionManager: ObservableObject {
         }
 
         let user = site.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "anonymous" : site.username
-        args += ["--user", "\(user):\(password)"]
+        let escapedUser = user.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let escapedPass = password.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let curlConfigData = Data("user = \"\(escapedUser):\(escapedPass)\"\n".utf8)
+        args += ["-K", "-"]
 
         if let customRequest, !customRequest.isEmpty {
             args += ["-X", customRequest]
@@ -1433,7 +1436,8 @@ final class RemoteConnectionManager: ObservableObject {
 
         let (stdout, stderr, exitCode) = try await Self.executeProcess(
             executable: "/usr/bin/curl",
-            arguments: args
+            arguments: args,
+            standardInputData: curlConfigData
         )
 
         parseAndRecordVerboseCurlLogs(host: site.host, stderr: stderr)
@@ -1593,7 +1597,8 @@ final class RemoteConnectionManager: ObservableObject {
     nonisolated private static func executeProcess(
         executable: String,
         arguments: [String],
-        additionalEnvironment: [String: String] = [:]
+        additionalEnvironment: [String: String] = [:],
+        standardInputData: Data? = nil
     ) async throws -> (stdout: String, stderr: String, exitCode: Int32) {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -1612,14 +1617,41 @@ final class RemoteConnectionManager: ObservableObject {
 
                     let outPipe = Pipe()
                     let errPipe = Pipe()
-                    process.standardInput = FileHandle.nullDevice
+                    var inPipe: Pipe? = nil
+                    if standardInputData != nil {
+                        let pipe = Pipe()
+                        process.standardInput = pipe
+                        inPipe = pipe
+                    } else {
+                        process.standardInput = FileHandle.nullDevice
+                    }
                     process.standardOutput = outPipe
                     process.standardError = errPipe
 
                     try process.run()
 
-                    let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                    let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                    if let standardInputData, let inPipe {
+                        inPipe.fileHandleForWriting.write(standardInputData)
+                        try? inPipe.fileHandleForWriting.close()
+                    }
+
+                    var outData = Data()
+                    var errData = Data()
+                    let readGroup = DispatchGroup()
+
+                    readGroup.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                        readGroup.leave()
+                    }
+
+                    readGroup.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                        readGroup.leave()
+                    }
+
+                    readGroup.wait()
                     process.waitUntilExit()
 
                     let stdout = String(data: outData, encoding: .utf8) ?? String(decoding: outData, as: UTF8.self)
