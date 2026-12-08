@@ -372,6 +372,32 @@ final class RemoteConnectionManager: ObservableObject {
     private var sessionDownloadConflictAction: RemoteTransferConflictAction?
     private var tls12FallbackSiteIDs: Set<UUID> = []
 
+    private struct DirectoryCacheKey: Hashable {
+        let siteID: UUID
+        let path: String
+        let showHidden: Bool
+    }
+
+    private var directoryListingCache: [DirectoryCacheKey: (items: [RemoteFileItem], cachedAt: Date)] = [:]
+    private static let directoryCacheTTL: TimeInterval = 15
+    private static let maxConcurrentTransfers = 3
+
+    private struct PendingUploadTask {
+        let site: RemoteSiteProfile
+        let localURL: URL
+        let remoteFilePath: String
+        let fileName: String
+        let fileSize: Int64
+    }
+
+    private struct PendingDownloadTask {
+        let site: RemoteSiteProfile
+        let remotePath: String
+        let destinationURL: URL
+        let fileName: String
+        let totalBytes: Int64
+    }
+
     private init() {
         loadSavedSites()
     }
@@ -620,12 +646,30 @@ final class RemoteConnectionManager: ObservableObject {
 
     // MARK: - Directory Listing (FTPS / FTP / SFTP)
 
+    func invalidateDirectoryCache(siteID: UUID, path: String? = nil) {
+        if let path {
+            let normalized = Self.normalizeRemotePath(path, isDirectory: true)
+            directoryListingCache.removeValue(forKey: DirectoryCacheKey(siteID: siteID, path: normalized, showHidden: true))
+            directoryListingCache.removeValue(forKey: DirectoryCacheKey(siteID: siteID, path: normalized, showHidden: false))
+        } else {
+            directoryListingCache = directoryListingCache.filter { $0.key.siteID != siteID }
+        }
+    }
+
     func listDirectory(
         site: RemoteSiteProfile,
         path: String,
-        showHidden: Bool
+        showHidden: Bool,
+        forceRefresh: Bool = false
     ) async throws -> [RemoteFileItem] {
         let normalizedPath = Self.normalizeRemotePath(path, isDirectory: true)
+        let cacheKey = DirectoryCacheKey(siteID: site.id, path: normalizedPath, showHidden: showHidden)
+        if !forceRefresh,
+           let cached = directoryListingCache[cacheKey],
+           Date().timeIntervalSince(cached.cachedAt) < Self.directoryCacheTTL {
+            return cached.items
+        }
+
         let pwd = password(for: site)
 
         appendLog(
@@ -634,6 +678,7 @@ final class RemoteConnectionManager: ObservableObject {
             message: "Listing \(site.remoteProtocol.shortBadge) \(site.host):\(site.port)\(normalizedPath) (Engine: Apple SecureTransport / libcurl)"
         )
 
+        let listedItems: [RemoteFileItem]
         switch site.remoteProtocol {
         case .ftpsExplicit, .ftpPlain, .ftpsImplicit:
             // Try MLSD first for accurate machine-parsable timestamps/sizes; fallback to LIST -la if server doesn't support MLSD
@@ -648,7 +693,9 @@ final class RemoteConnectionManager: ObservableObject {
                 let parsedMLSD = Self.parseMLSDListing(mlsdOutput, parentPath: normalizedPath, showHidden: showHidden)
                 if !parsedMLSD.isEmpty || mlsdOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     appendLog(host: site.host, kind: .response, message: "MLSD succeeded (\(parsedMLSD.count) items)")
-                    return parsedMLSD
+                    listedItems = parsedMLSD
+                    directoryListingCache[cacheKey] = (listedItems, Date())
+                    return listedItems
                 }
             } catch {
                 appendLog(host: site.host, kind: .status, message: "MLSD fallback to LIST: \(error.localizedDescription)")
@@ -663,16 +710,19 @@ final class RemoteConnectionManager: ObservableObject {
             )
             let parsedList = Self.parseUnixListing(listOutput, parentPath: normalizedPath, showHidden: showHidden)
             appendLog(host: site.host, kind: .response, message: "LIST succeeded (\(parsedList.count) items)")
-            return parsedList
+            listedItems = parsedList
 
         case .sftp:
-            return try await listSFTPDirectory(
+            listedItems = try await listSFTPDirectory(
                 site: site,
                 password: pwd,
                 remotePath: normalizedPath,
                 showHidden: showHidden
             )
         }
+
+        directoryListingCache[cacheKey] = (listedItems, Date())
+        return listedItems
     }
 
     // MARK: - Remote File Operations (Create Folder, Rename, Delete, CHMOD)
@@ -723,6 +773,7 @@ final class RemoteConnectionManager: ObservableObject {
             }
         }
         appendLog(host: site.host, kind: .response, message: "Created directory \(targetPath)")
+        invalidateDirectoryCache(siteID: site.id, path: parentPath)
     }
 
     func renameItem(site: RemoteSiteProfile, fromPath: String, toPath: String) async throws {
@@ -749,6 +800,8 @@ final class RemoteConnectionManager: ObservableObject {
             }
         }
         appendLog(host: site.host, kind: .response, message: "Renamed to \(toPath)")
+        invalidateDirectoryCache(siteID: site.id, path: parentDir)
+        invalidateDirectoryCache(siteID: site.id, path: Self.parentRemotePath(of: toPath))
     }
 
     func deleteItem(site: RemoteSiteProfile, item: RemoteFileItem) async throws {
@@ -760,6 +813,7 @@ final class RemoteConnectionManager: ObservableObject {
             try await deleteItemRecursively(site: site, item: item, password: pwd)
         }
         appendLog(host: site.host, kind: .response, message: "Deleted \(item.fullPath)")
+        invalidateDirectoryCache(siteID: site.id, path: item.isDirectory ? nil : Self.parentRemotePath(of: item.fullPath))
     }
 
     private func deleteItemRecursively(site: RemoteSiteProfile, item: RemoteFileItem, password pwd: String) async throws {
@@ -815,6 +869,7 @@ final class RemoteConnectionManager: ObservableObject {
             }
         }
         appendLog(host: site.host, kind: .response, message: "Permissions updated to \(cleanMode) for \(remotePath)")
+        invalidateDirectoryCache(siteID: site.id, path: parentDir)
     }
 
     // MARK: - Upload & Download Queue Operations
@@ -844,20 +899,24 @@ final class RemoteConnectionManager: ObservableObject {
         Task {
             var queueDefaultAction: RemoteTransferConflictAction? = nil
             var didCancel = false
-            var downloadedAny = false
+            var pendingTasks: [PendingDownloadTask] = []
 
             for remoteItem in remoteItems {
                 if didCancel { break }
-                let result = await processDownloadItem(
+                await collectDownloadTasks(
                     site: site,
                     remoteItem: remoteItem,
                     localDestinationFolder: localDestinationFolder,
                     queueDefaultAction: &queueDefaultAction,
-                    didCancel: &didCancel
+                    didCancel: &didCancel,
+                    pendingTasks: &pendingTasks
                 )
-                if result {
-                    downloadedAny = true
-                }
+            }
+
+            guard !pendingTasks.isEmpty else { return }
+
+            let downloadedAny = await runConcurrentTransfers(pendingTasks) { task in
+                await self.performSingleFileDownload(task)
             }
 
             if downloadedAny {
@@ -866,13 +925,14 @@ final class RemoteConnectionManager: ObservableObject {
         }
     }
 
-    private func processDownloadItem(
+    private func collectDownloadTasks(
         site: RemoteSiteProfile,
         remoteItem: RemoteFileItem,
         localDestinationFolder: URL,
         queueDefaultAction: inout RemoteTransferConflictAction?,
-        didCancel: inout Bool
-    ) async -> Bool {
+        didCancel: inout Bool,
+        pendingTasks: inout [PendingDownloadTask]
+    ) async {
         var targetFileName = remoteItem.name
         var destinationURL = localDestinationFolder.appendingPathComponent(targetFileName)
 
@@ -880,25 +940,21 @@ final class RemoteConnectionManager: ObservableObject {
             do {
                 try FileManager.default.createDirectory(at: destinationURL, withIntermediateDirectories: true)
                 let children = try await listDirectory(site: site, path: remoteItem.fullPath, showHidden: true)
-                var downloadedAny = false
                 for child in children {
                     if didCancel { break }
-                    let childDownloaded = await processDownloadItem(
+                    await collectDownloadTasks(
                         site: site,
                         remoteItem: child,
                         localDestinationFolder: destinationURL,
                         queueDefaultAction: &queueDefaultAction,
-                        didCancel: &didCancel
+                        didCancel: &didCancel,
+                        pendingTasks: &pendingTasks
                     )
-                    if childDownloaded {
-                        downloadedAny = true
-                    }
                 }
-                return downloadedAny
             } catch {
                 appendLog(host: site.host, kind: .error, message: "Download failed (\(remoteItem.name)): \(error.localizedDescription)")
-                return false
             }
+            return
         }
 
         if FileManager.default.fileExists(atPath: destinationURL.path) {
@@ -929,7 +985,7 @@ final class RemoteConnectionManager: ObservableObject {
                 guard let action = resolution.action else {
                     didCancel = true
                     appendLog(host: site.host, kind: .status, message: "Download cancelled at \(targetFileName)")
-                    return false
+                    return
                 }
 
                 chosenAction = action
@@ -950,7 +1006,7 @@ final class RemoteConnectionManager: ObservableObject {
             switch chosenAction {
             case .skip:
                 appendLog(host: site.host, kind: .status, message: "Skipped existing file: \(targetFileName)")
-                return false
+                return
             case .overwrite:
                 break
             case .overwriteIfSourceNewer, .overwriteIfDifferentSize, .overwriteIfDifferentSizeOrSourceNewer:
@@ -962,7 +1018,7 @@ final class RemoteConnectionManager: ObservableObject {
                     targetDate: targetDate
                 ) {
                     appendLog(host: site.host, kind: .status, message: "Skipped (\(chosenAction.rawValue)): \(targetFileName)")
-                    return false
+                    return
                 }
             case .rename:
                 let candidate = (renamedName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -972,30 +1028,73 @@ final class RemoteConnectionManager: ObservableObject {
             }
         }
 
+        pendingTasks.append(
+            PendingDownloadTask(
+                site: site,
+                remotePath: remoteItem.fullPath,
+                destinationURL: destinationURL,
+                fileName: targetFileName,
+                totalBytes: max(remoteItem.size, 0)
+            )
+        )
+    }
+
+    private func performSingleFileDownload(_ task: PendingDownloadTask) async -> Bool {
         let queueItem = TransferQueueItem(
-            site: site,
+            site: task.site,
             direction: .download,
-            localURL: destinationURL,
-            remotePath: remoteItem.fullPath,
-            fileName: targetFileName,
-            totalBytes: max(remoteItem.size, 0),
+            localURL: task.destinationURL,
+            remotePath: task.remotePath,
+            fileName: task.fileName,
+            totalBytes: task.totalBytes,
             status: .inProgress
         )
         let itemID = queueItem.id
         transferQueue.insert(queueItem, at: 0)
         isTransferQueueVisible = true
 
-        appendLog(host: site.host, kind: .command, message: "RETR \(remoteItem.fullPath) -> \(destinationURL.path)")
+        appendLog(host: task.site.host, kind: .command, message: "RETR \(task.remotePath) -> \(task.destinationURL.path)")
 
         do {
-            try await performDownloadFile(site: site, remotePath: remoteItem.fullPath, localDestinationURL: destinationURL)
+            try await performDownloadFile(site: task.site, remotePath: task.remotePath, localDestinationURL: task.destinationURL)
             updateTransferStatus(id: itemID, status: .completed, progress: 1.0, error: nil)
-            appendLog(host: site.host, kind: .response, message: "Download complete: \(targetFileName)")
+            appendLog(host: task.site.host, kind: .response, message: "Download complete: \(task.fileName)")
             return true
         } catch {
             updateTransferStatus(id: itemID, status: .failed, progress: 0, error: error.localizedDescription)
-            appendLog(host: site.host, kind: .error, message: "Download failed (\(targetFileName)): \(error.localizedDescription)")
+            appendLog(host: task.site.host, kind: .error, message: "Download failed (\(task.fileName)): \(error.localizedDescription)")
             return false
+        }
+    }
+
+    private func runConcurrentTransfers<T>(_ items: [T], operation: @escaping (T) async -> Bool) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            var nextIndex = 0
+            var anySucceeded = false
+
+            let initialCount = min(Self.maxConcurrentTransfers, items.count)
+            while nextIndex < initialCount {
+                let item = items[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    await operation(item)
+                }
+            }
+
+            while let succeeded = await group.next() {
+                if succeeded {
+                    anySucceeded = true
+                }
+                if nextIndex < items.count {
+                    let item = items[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        await operation(item)
+                    }
+                }
+            }
+
+            return anySucceeded
         }
     }
 
@@ -1032,36 +1131,49 @@ final class RemoteConnectionManager: ObservableObject {
 
             var queueDefaultAction: RemoteTransferConflictAction? = nil
             var didCancel = false
-            var uploadedAny = false
+            var createdAnyFolder = false
+            var pendingTasks: [PendingUploadTask] = []
 
             for localURL in localURLs {
                 if didCancel { break }
-                let result = await processUploadItem(
+                let folderCreated = await collectUploadTasks(
                     site: site,
                     localURL: localURL,
                     remoteDestinationDir: normalizedRootDir,
                     directoryCache: &directoryCache,
                     queueDefaultAction: &queueDefaultAction,
-                    didCancel: &didCancel
+                    didCancel: &didCancel,
+                    pendingTasks: &pendingTasks
                 )
-                if result {
-                    uploadedAny = true
+                if folderCreated {
+                    createdAnyFolder = true
                 }
             }
 
-            if uploadedAny {
+            let uploadedAny = await runConcurrentTransfers(pendingTasks) { task in
+                await self.performSingleFileUpload(
+                    site: task.site,
+                    localURL: task.localURL,
+                    remoteFilePath: task.remoteFilePath,
+                    fileName: task.fileName,
+                    fileSize: task.fileSize
+                )
+            }
+
+            if uploadedAny || createdAnyFolder {
                 onCompletion?()
             }
         }
     }
 
-    private func processUploadItem(
+    private func collectUploadTasks(
         site: RemoteSiteProfile,
         localURL: URL,
         remoteDestinationDir: String,
         directoryCache: inout [String: [RemoteFileItem]],
         queueDefaultAction: inout RemoteTransferConflictAction?,
-        didCancel: inout Bool
+        didCancel: inout Bool,
+        pendingTasks: inout [PendingUploadTask]
     ) async -> Bool {
         let resourceValues = try? localURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isDirectoryKey])
         let isDir = resourceValues?.isDirectory ?? false
@@ -1084,13 +1196,13 @@ final class RemoteConnectionManager: ObservableObject {
             let folderName = localURL.lastPathComponent
             let remoteDirPath = Self.joinRemotePath(normalizedDir, child: folderName)
             let alreadyExists = directoryCache[normalizedDir]?.contains(where: { $0.isDirectory && $0.name == folderName }) ?? false
-            var uploadedAny = false
+            var createdAny = false
 
             if !alreadyExists {
                 do {
                     try await createDirectory(site: site, parentPath: normalizedDir, folderName: folderName)
                     directoryCache[Self.normalizeRemotePath(remoteDirPath, isDirectory: true)] = []
-                    uploadedAny = true
+                    createdAny = true
                 } catch {
                     appendLog(host: site.host, kind: .error, message: "Create folder failed (\(folderName)): \(error.localizedDescription)")
                     return false
@@ -1100,19 +1212,20 @@ final class RemoteConnectionManager: ObservableObject {
             let children = (try? FileManager.default.contentsOfDirectory(at: localURL, includingPropertiesForKeys: nil)) ?? []
             for child in children {
                 if didCancel { break }
-                let childUploaded = await processUploadItem(
+                let childCreated = await collectUploadTasks(
                     site: site,
                     localURL: child,
                     remoteDestinationDir: remoteDirPath,
                     directoryCache: &directoryCache,
                     queueDefaultAction: &queueDefaultAction,
-                    didCancel: &didCancel
+                    didCancel: &didCancel,
+                    pendingTasks: &pendingTasks
                 )
-                if childUploaded {
-                    uploadedAny = true
+                if childCreated {
+                    createdAny = true
                 }
             }
-            return uploadedAny
+            return createdAny
         }
 
         var targetFileName = localURL.lastPathComponent
@@ -1185,13 +1298,16 @@ final class RemoteConnectionManager: ObservableObject {
             }
         }
 
-        return await performSingleFileUpload(
-            site: site,
-            localURL: localURL,
-            remoteFilePath: remoteTarget,
-            fileName: targetFileName,
-            fileSize: fileSize
+        pendingTasks.append(
+            PendingUploadTask(
+                site: site,
+                localURL: localURL,
+                remoteFilePath: remoteTarget,
+                fileName: targetFileName,
+                fileSize: fileSize
+            )
         )
+        return false
     }
 
     private func performSingleFileUpload(
@@ -1201,6 +1317,13 @@ final class RemoteConnectionManager: ObservableObject {
         fileName: String,
         fileSize: Int64
     ) async -> Bool {
+        let didAccess = localURL.startAccessingSecurityScopedResource()
+        defer {
+            if didAccess {
+                localURL.stopAccessingSecurityScopedResource()
+            }
+        }
+
         let queueItem = TransferQueueItem(
             site: site,
             direction: .upload,
@@ -1220,6 +1343,7 @@ final class RemoteConnectionManager: ObservableObject {
             try await performUploadFile(site: site, localURL: localURL, remoteFilePath: remoteFilePath)
             updateTransferStatus(id: itemID, status: .completed, progress: 1.0, error: nil)
             appendLog(host: site.host, kind: .response, message: "Upload complete: \(fileName)")
+            invalidateDirectoryCache(siteID: site.id, path: Self.parentRemotePath(of: remoteFilePath))
             return true
         } catch {
             updateTransferStatus(id: itemID, status: .failed, progress: 0, error: error.localizedDescription)
@@ -1376,7 +1500,8 @@ final class RemoteConnectionManager: ObservableObject {
         remotePath: String,
         customRequest: String?,
         extraArguments: [String],
-        forceTLS12: Bool = false
+        forceTLS12: Bool = false,
+        connectionRetryCount: Int = 0
     ) async throws -> String {
         let urlString = Self.buildCurlURL(site: site, remotePath: remotePath)
         var args: [String] = [
@@ -1463,7 +1588,22 @@ final class RemoteConnectionManager: ObservableObject {
                     remotePath: remotePath,
                     customRequest: customRequest,
                     extraArguments: extraArguments,
-                    forceTLS12: true
+                    forceTLS12: true,
+                    connectionRetryCount: connectionRetryCount
+                )
+            }
+
+            if connectionRetryCount == 0 && stderr.contains("421") {
+                appendLog(host: site.host, kind: .status, message: "Server busy (421); retrying shortly...")
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                return try await runCurlCommand(
+                    site: site,
+                    password: password,
+                    remotePath: remotePath,
+                    customRequest: customRequest,
+                    extraArguments: extraArguments,
+                    forceTLS12: forceTLS12,
+                    connectionRetryCount: 1
                 )
             }
 

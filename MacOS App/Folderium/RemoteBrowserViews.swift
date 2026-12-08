@@ -589,7 +589,7 @@ struct RemoteFilePaneView: View {
             loadRemoteDirectory()
         }
         .onChange(of: refreshTrigger) { _, _ in
-            loadRemoteDirectory()
+            loadRemoteDirectory(forceRefresh: true)
         }
         .onChange(of: showHiddenFiles) { _, _ in
             loadRemoteDirectory()
@@ -667,7 +667,7 @@ struct RemoteFilePaneView: View {
             .help("Create Remote Folder (MKD)")
 
             Button {
-                loadRemoteDirectory()
+                loadRemoteDirectory(forceRefresh: true)
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
@@ -800,7 +800,7 @@ struct RemoteFilePaneView: View {
                     .padding(.horizontal, 16)
                 HStack(spacing: 10) {
                     Button("Retry") {
-                        loadRemoteDirectory()
+                        loadRemoteDirectory(forceRefresh: true)
                     }
                     .buttonStyle(.borderedProminent)
 
@@ -852,7 +852,7 @@ struct RemoteFilePaneView: View {
                                     promptCreateFolder()
                                 }
                                 Button("Refresh") {
-                                    loadRemoteDirectory()
+                                    loadRemoteDirectory(forceRefresh: true)
                                 }
                             }
                         }
@@ -1238,7 +1238,7 @@ struct RemoteFilePaneView: View {
         navigateTo(parent)
     }
 
-    private func loadRemoteDirectory() {
+    private func loadRemoteDirectory(forceRefresh: Bool = false) {
         loadTask?.cancel()
         if items.isEmpty {
             isLoading = true
@@ -1250,7 +1250,8 @@ struct RemoteFilePaneView: View {
                 let fetched = try await connectionManager.listDirectory(
                     site: site,
                     path: targetPath,
-                    showHidden: showHiddenFiles
+                    showHidden: showHiddenFiles,
+                    forceRefresh: forceRefresh
                 )
                 guard !Task.isCancelled else { return }
                 let subdirs = fetched.filter(\.isDirectory).map {
