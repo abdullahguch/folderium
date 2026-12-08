@@ -179,6 +179,7 @@ enum TransferStatus: String {
     case inProgress = "Transferring"
     case completed = "Completed"
     case failed = "Failed"
+    case cancelled = "Cancelled"
 }
 
 struct TransferQueueItem: Identifiable {
@@ -381,6 +382,49 @@ final class RemoteConnectionManager: ObservableObject {
     private var directoryListingCache: [DirectoryCacheKey: (items: [RemoteFileItem], cachedAt: Date)] = [:]
     private static let directoryCacheTTL: TimeInterval = 15
     private static let maxConcurrentTransfers = 3
+
+    private var activeBatchTasks: [UUID: Task<Void, Never>] = [:]
+    private var cancelledTransferIDs: Set<UUID> = []
+
+    @TaskLocal private static var currentTransferID: UUID?
+
+    private enum ProcessRegistry {
+        private static let lock = NSLock()
+        private static var running: [UUID: Process] = [:]
+
+        static func register(_ process: Process, for id: UUID?) {
+            guard let id else { return }
+            lock.lock()
+            running[id] = process
+            lock.unlock()
+        }
+
+        static func unregister(for id: UUID?) {
+            guard let id else { return }
+            lock.lock()
+            running.removeValue(forKey: id)
+            lock.unlock()
+        }
+
+        static func terminate(for id: UUID) {
+            lock.lock()
+            let process = running.removeValue(forKey: id)
+            lock.unlock()
+            if let process, process.isRunning {
+                process.terminate()
+            }
+        }
+
+        static func terminateAll() {
+            lock.lock()
+            let processes = Array(running.values)
+            running.removeAll()
+            lock.unlock()
+            for process in processes where process.isRunning {
+                process.terminate()
+            }
+        }
+    }
 
     private struct PendingUploadTask {
         let site: RemoteSiteProfile
@@ -641,7 +685,46 @@ final class RemoteConnectionManager: ObservableObject {
     }
 
     func clearCompletedTransfers() {
-        transferQueue.removeAll { $0.status == .completed || $0.status == .failed }
+        transferQueue.removeAll { $0.status == .completed || $0.status == .failed || $0.status == .cancelled }
+    }
+
+    var hasActiveTransfers: Bool {
+        transferQueue.contains { $0.status == .inProgress || $0.status == .queued }
+    }
+
+    func cancelTransfer(id: UUID) {
+        cancelledTransferIDs.insert(id)
+        ProcessRegistry.terminate(for: id)
+        updateTransferStatus(id: id, status: .cancelled, progress: 0, error: nil)
+        if let item = transferQueue.first(where: { $0.id == id }) {
+            appendLog(host: item.site.host, kind: .status, message: "Cancelled transfer: \(item.fileName)")
+        }
+    }
+
+    func stopAllTransfers() {
+        for (_, task) in activeBatchTasks {
+            task.cancel()
+        }
+        activeBatchTasks.removeAll()
+
+        for item in transferQueue where item.status == .inProgress || item.status == .queued {
+            cancelledTransferIDs.insert(item.id)
+        }
+        ProcessRegistry.terminateAll()
+
+        if let prompt = pendingTransferConflict {
+            pendingTransferConflict = nil
+            prompt.resolve(with: .cancelled)
+        }
+
+        for index in transferQueue.indices {
+            if transferQueue[index].status == .inProgress || transferQueue[index].status == .queued {
+                transferQueue[index].status = .cancelled
+                transferQueue[index].progress = 0
+                transferQueue[index].errorMessage = nil
+            }
+        }
+        appendLog(host: "Queue", kind: .status, message: "Stopped all active transfers")
     }
 
     // MARK: - Directory Listing (FTPS / FTP / SFTP)
@@ -896,13 +979,15 @@ final class RemoteConnectionManager: ObservableObject {
     ) {
         guard !remoteItems.isEmpty else { return }
 
-        Task {
+        let batchID = UUID()
+        let task = Task {
+            defer { self.activeBatchTasks.removeValue(forKey: batchID) }
             var queueDefaultAction: RemoteTransferConflictAction? = nil
             var didCancel = false
             var pendingTasks: [PendingDownloadTask] = []
 
             for remoteItem in remoteItems {
-                if didCancel { break }
+                if didCancel || Task.isCancelled { break }
                 await collectDownloadTasks(
                     site: site,
                     remoteItem: remoteItem,
@@ -913,7 +998,7 @@ final class RemoteConnectionManager: ObservableObject {
                 )
             }
 
-            guard !pendingTasks.isEmpty else { return }
+            guard !pendingTasks.isEmpty, !Task.isCancelled else { return }
 
             let downloadedAny = await runConcurrentTransfers(pendingTasks) { task in
                 await self.performSingleFileDownload(task)
@@ -923,6 +1008,7 @@ final class RemoteConnectionManager: ObservableObject {
                 onCompletion?()
             }
         }
+        activeBatchTasks[batchID] = task
     }
 
     private func collectDownloadTasks(
@@ -1040,6 +1126,7 @@ final class RemoteConnectionManager: ObservableObject {
     }
 
     private func performSingleFileDownload(_ task: PendingDownloadTask) async -> Bool {
+        if Task.isCancelled { return false }
         let queueItem = TransferQueueItem(
             site: task.site,
             direction: .download,
@@ -1056,13 +1143,23 @@ final class RemoteConnectionManager: ObservableObject {
         appendLog(host: task.site.host, kind: .command, message: "RETR \(task.remotePath) -> \(task.destinationURL.path)")
 
         do {
-            try await performDownloadFile(site: task.site, remotePath: task.remotePath, localDestinationURL: task.destinationURL)
+            try await Self.$currentTransferID.withValue(itemID) {
+                try await performDownloadFile(site: task.site, remotePath: task.remotePath, localDestinationURL: task.destinationURL)
+            }
+            if Task.isCancelled || cancelledTransferIDs.contains(itemID) {
+                updateTransferStatus(id: itemID, status: .cancelled, progress: 0, error: nil)
+                return false
+            }
             updateTransferStatus(id: itemID, status: .completed, progress: 1.0, error: nil)
             appendLog(host: task.site.host, kind: .response, message: "Download complete: \(task.fileName)")
             return true
         } catch {
-            updateTransferStatus(id: itemID, status: .failed, progress: 0, error: error.localizedDescription)
-            appendLog(host: task.site.host, kind: .error, message: "Download failed (\(task.fileName)): \(error.localizedDescription)")
+            if Task.isCancelled || cancelledTransferIDs.contains(itemID) {
+                updateTransferStatus(id: itemID, status: .cancelled, progress: 0, error: nil)
+            } else {
+                updateTransferStatus(id: itemID, status: .failed, progress: 0, error: error.localizedDescription)
+                appendLog(host: task.site.host, kind: .error, message: "Download failed (\(task.fileName)): \(error.localizedDescription)")
+            }
             return false
         }
     }
@@ -1122,7 +1219,9 @@ final class RemoteConnectionManager: ObservableObject {
     ) {
         guard !localURLs.isEmpty else { return }
 
-        Task {
+        let batchID = UUID()
+        let task = Task {
+            defer { self.activeBatchTasks.removeValue(forKey: batchID) }
             var directoryCache: [String: [RemoteFileItem]] = [:]
             let normalizedRootDir = Self.normalizeRemotePath(remoteDestinationDir, isDirectory: true)
             if let knownRemoteItems {
@@ -1135,7 +1234,7 @@ final class RemoteConnectionManager: ObservableObject {
             var pendingTasks: [PendingUploadTask] = []
 
             for localURL in localURLs {
-                if didCancel { break }
+                if didCancel || Task.isCancelled { break }
                 let folderCreated = await collectUploadTasks(
                     site: site,
                     localURL: localURL,
@@ -1148,6 +1247,11 @@ final class RemoteConnectionManager: ObservableObject {
                 if folderCreated {
                     createdAnyFolder = true
                 }
+            }
+
+            if Task.isCancelled {
+                if createdAnyFolder { onCompletion?() }
+                return
             }
 
             let uploadedAny = await runConcurrentTransfers(pendingTasks) { task in
@@ -1164,6 +1268,7 @@ final class RemoteConnectionManager: ObservableObject {
                 onCompletion?()
             }
         }
+        activeBatchTasks[batchID] = task
     }
 
     private func collectUploadTasks(
@@ -1317,6 +1422,7 @@ final class RemoteConnectionManager: ObservableObject {
         fileName: String,
         fileSize: Int64
     ) async -> Bool {
+        if Task.isCancelled { return false }
         let didAccess = localURL.startAccessingSecurityScopedResource()
         defer {
             if didAccess {
@@ -1340,14 +1446,24 @@ final class RemoteConnectionManager: ObservableObject {
         appendLog(host: site.host, kind: .command, message: "STOR \(fileName) -> \(remoteFilePath)")
 
         do {
-            try await performUploadFile(site: site, localURL: localURL, remoteFilePath: remoteFilePath)
+            try await Self.$currentTransferID.withValue(itemID) {
+                try await performUploadFile(site: site, localURL: localURL, remoteFilePath: remoteFilePath)
+            }
+            if Task.isCancelled || cancelledTransferIDs.contains(itemID) {
+                updateTransferStatus(id: itemID, status: .cancelled, progress: 0, error: nil)
+                return false
+            }
             updateTransferStatus(id: itemID, status: .completed, progress: 1.0, error: nil)
             appendLog(host: site.host, kind: .response, message: "Upload complete: \(fileName)")
             invalidateDirectoryCache(siteID: site.id, path: Self.parentRemotePath(of: remoteFilePath))
             return true
         } catch {
-            updateTransferStatus(id: itemID, status: .failed, progress: 0, error: error.localizedDescription)
-            appendLog(host: site.host, kind: .error, message: "Upload failed (\(fileName)): \(error.localizedDescription)")
+            if Task.isCancelled || cancelledTransferIDs.contains(itemID) {
+                updateTransferStatus(id: itemID, status: .cancelled, progress: 0, error: nil)
+            } else {
+                updateTransferStatus(id: itemID, status: .failed, progress: 0, error: error.localizedDescription)
+                appendLog(host: site.host, kind: .error, message: "Upload failed (\(fileName)): \(error.localizedDescription)")
+            }
             return false
         }
     }
@@ -1768,7 +1884,10 @@ final class RemoteConnectionManager: ObservableObject {
                     process.standardOutput = outPipe
                     process.standardError = errPipe
 
+                    let transferID = Self.currentTransferID
                     try process.run()
+                    ProcessRegistry.register(process, for: transferID)
+                    defer { ProcessRegistry.unregister(for: transferID) }
 
                     if let standardInputData, let inPipe {
                         inPipe.fileHandleForWriting.write(standardInputData)

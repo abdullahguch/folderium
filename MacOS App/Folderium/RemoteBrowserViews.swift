@@ -1516,6 +1516,16 @@ struct RemoteActivityDrawerView: View {
                                     .font(.caption)
                                     .fontWeight(.semibold)
                                 Spacer()
+                                if connectionManager.hasActiveTransfers {
+                                    Button {
+                                        connectionManager.stopAllTransfers()
+                                    } label: {
+                                        Label("Stop All", systemImage: "stop.circle.fill")
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .foregroundColor(.red)
+                                    .font(.caption2)
+                                }
                                 Button("Clear Finished") {
                                     connectionManager.clearCompletedTransfers()
                                 }
@@ -1563,8 +1573,19 @@ struct RemoteActivityDrawerView: View {
                                                     .font(.caption2)
                                                     .foregroundColor(
                                                         item.status == .failed ? .red :
-                                                        (item.status == .completed ? .green : .secondary)
+                                                        (item.status == .completed ? .green :
+                                                        (item.status == .cancelled ? .orange : .secondary))
                                                     )
+                                                if item.status == .inProgress || item.status == .queued {
+                                                    Button {
+                                                        connectionManager.cancelTransfer(id: item.id)
+                                                    } label: {
+                                                        Image(systemName: "xmark.circle.fill")
+                                                            .foregroundColor(.secondary)
+                                                    }
+                                                    .buttonStyle(.borderless)
+                                                    .help("Cancel this transfer")
+                                                }
                                             }
                                             .padding(.horizontal, 10)
                                             .padding(.vertical, 3)
